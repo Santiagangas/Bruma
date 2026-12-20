@@ -897,10 +897,10 @@ class NavItem {
 
 const navItems = [
   NavItem('Explorar', BrIcons.explore, activeIcon: BrIcons.exploreActive),
-  NavItem('Descubrir', BrIcons.discover),
-  NavItem('Progreso', BrIcons.progress),
-  NavItem('Insignias', BrIcons.badges),
-  NavItem('Perfil', BrIcons.profile),
+  NavItem('Descubrir', BrIcons.discover, activeIcon: BrIcons.discoverActive),
+  NavItem('Progreso', BrIcons.progress, activeIcon: BrIcons.progressActive),
+  NavItem('Insignias', BrIcons.badges, activeIcon: BrIcons.badgesActive),
+  NavItem('Perfil', BrIcons.profile, activeIcon: BrIcons.profileActive),
 ];
 
 /// Bottom navigation, 80 dp, deep green pill on the active tab and a gold

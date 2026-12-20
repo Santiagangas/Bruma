@@ -109,17 +109,41 @@ class _StatsScreenState extends State<StatsScreen> {
           radius: 16,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(label, style: BrText.ui(11.5, color: Br.textMuted)),
-            DefaultTextStyle(style: BrText.display(26, height: 1.1), child: value),
+            Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: BrText.ui(11.5, color: Br.textMuted)),
+            const SizedBox(height: 2),
+            DefaultTextStyle(
+                style: BrText.display(19, height: 1.25),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                child: value),
           ]),
         );
+
+    // Two tiles per row; each row is as tall as its tallest tile, so text
+    // never overflows a fixed-size cell.
+    Widget tiles(List<Widget> items) => Column(children: [
+          for (var i = 0; i < items.length; i += 2) ...[
+            if (i > 0) const SizedBox(height: 8),
+            IntrinsicHeight(
+              child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Expanded(child: items[i]),
+                const SizedBox(width: 8),
+                Expanded(
+                    child: i + 1 < items.length ? items[i + 1] : const SizedBox()),
+              ]),
+            ),
+          ],
+        ]);
 
     return ListView(
       padding: EdgeInsets.fromLTRB(20, top + 20, 20, 120),
       children: [
         Row(children: [
           Transform.translate(offset: const Offset(-10, 0), child: BackArrow(onTap: widget.onBack)),
-          Text('Estadísticas', style: BrText.display(36)),
+          Text('Estadísticas', style: BrText.display(28)),
         ]),
         const SizedBox(height: 16),
         Segmented<_Period>(
@@ -132,7 +156,7 @@ class _StatsScreenState extends State<StatsScreen> {
           onChanged: (p) => setState(() => _p = p),
         ),
         const SizedBox(height: 16),
-        Figure(fmtDec(conv(total), 1), unit: unit, size: 52, unitSize: 16, height: 1),
+        Figure(fmtDec(conv(total), 1), unit: unit, size: 44, unitSize: 16, height: 1),
         const SizedBox(height: 2),
         Text(caption, style: BrText.ui(13, color: Br.textMuted)),
         const SizedBox(height: 16),
@@ -193,18 +217,12 @@ class _StatsScreenState extends State<StatsScreen> {
           ],
         ]),
         const SizedBox(height: 18),
-        GridView.count(
-          crossAxisCount: 2,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 8,
-          crossAxisSpacing: 8,
-          childAspectRatio: 2.55,
-          children: [
+        tiles(
+          [
             tile(widget.settings.miles ? 'Millas' : 'Kilómetros',
                 Text(fmtDec(conv(st.distanceKm), 1))),
             tile('Área explorada', Text('${fmtDec(st.km2)} km²')),
-            tile('Tiempo caminando',
+            tile('Tiempo explorando',
                 Text(fmtHours(Duration(seconds: s.walkSeconds.round())))),
             tile('Días activos', Text('${s.days.length}')),
             tile(

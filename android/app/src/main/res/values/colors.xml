@@ -2,4 +2,5 @@
 <resources>
     <!-- Bruma background (#101714), shown while the app starts. -->
     <color name="bruma_bg">#101714</color>
+	<color name="ic_launcher_background">#1F2E1A</color>
 </resources>

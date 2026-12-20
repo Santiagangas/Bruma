@@ -81,7 +81,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                           style: BrText.mono(11, tracking: .16)),
                       const SizedBox(height: 4),
                     ],
-                    Text('Descubrir', style: BrText.display(40)),
+                    Text('Descubrir', style: BrText.display(30)),
                   ]),
                 ),
                 Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
@@ -143,7 +143,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   Text(
                       me == null
                           ? 'Inicia una exploración para ver qué esconde la niebla a tu alrededor.'
-                          : 'No quedan lugares ocultos cerca. Camina hacia zonas nuevas.',
+                          : 'No quedan lugares ocultos cerca. Explora zonas nuevas.',
                       style: BrText.ui(13, color: Br.textMuted, height: 1.5)),
                 for (var i = 0; i < near.length; i++) ...[
                   _HiddenRow(
@@ -320,7 +320,7 @@ class _Empty extends StatelessWidget {
           textAlign: TextAlign.center, style: BrText.display(24, height: 1.15)),
       const SizedBox(height: 14),
       Text(
-          'Los signos de interrogación del mapa esconden monumentos, miradores y rincones. Camina hasta uno para revelarlo.',
+          'Los signos de interrogación del mapa esconden monumentos, miradores y rincones. Acércate a uno para revelarlo.',
           textAlign: TextAlign.center,
           style: BrText.ui(13, color: Br.textMuted, height: 1.5)),
       const SizedBox(height: 40),

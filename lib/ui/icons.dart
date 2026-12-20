@@ -7,15 +7,23 @@ abstract final class BrIcons {
   static const explore =
       '<circle cx="12" cy="12" r="9"/><path d="M15.5 8.5 13.4 13.4 8.5 15.5 10.6 10.6Z"/>';
   static const exploreActive =
-      '<path d="M15.5 8.5 13.4 13.4 8.5 15.5 10.6 10.6Z" fill="@"/>';
+      '<circle cx="12" cy="12" r="9" fill="@" fill-opacity=".16"/><path d="M15.5 8.5 13.4 13.4 8.5 15.5 10.6 10.6Z" fill="@"/>';
   static const discover =
       '<circle cx="12" cy="12" r="9" stroke-dasharray="3 2.6"/><path d="M9.7 9.6a2.4 2.4 0 1 1 3.3 2.2c-.7.3-1 .8-1 1.5v.4"/><circle cx="12" cy="16.6" r=".5" fill="@"/>';
+  static const discoverActive =
+      '<circle cx="12" cy="12" r="9" fill="@" fill-opacity=".16" stroke-dasharray="3 2.6"/><path d="M9.7 9.6a2.4 2.4 0 1 1 3.3 2.2c-.7.3-1 .8-1 1.5v.4"/><circle cx="12" cy="16.6" r=".6" fill="@"/>';
   static const progress =
       '<path d="M3 19 9 9l4 6 2-3 6 7Z"/><path d="M9 9V4l4 1.6L9 7.2"/>';
+  static const progressActive =
+      '<path d="M3 19 9 9l4 6 2-3 6 7Z" fill="@" fill-opacity=".16"/><path d="M9 9V4l4 1.6L9 7.2" fill="@"/>';
   static const badges =
       '<path d="M12 3 19 7v8l-7 4-7-4V7Z"/><path d="m9.3 11.4 1.9 1.9 3.5-3.6"/>';
+  static const badgesActive =
+      '<path d="M12 3 19 7v8l-7 4-7-4V7Z" fill="@" fill-opacity=".16"/><path d="m9.3 11.4 1.9 1.9 3.5-3.6"/>';
   static const profile =
       '<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>';
+  static const profileActive =
+      '<circle cx="12" cy="8.5" r="3.5" fill="@"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5Z" fill="@" fill-opacity=".16"/>';
   static const locate =
       '<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="2" fill="@"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>';
   static const locateOff =

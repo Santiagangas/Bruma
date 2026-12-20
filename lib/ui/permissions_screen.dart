@@ -150,10 +150,10 @@ class _PermissionsScreenState extends State<PermissionsScreen> {
                 ),
                 const SizedBox(height: 26),
                 Text('Sigue explorando con el teléfono en el bolsillo',
-                    style: BrText.display(36, height: 1.05)),
+                    style: BrText.display(28, height: 1.15)),
                 const SizedBox(height: 12),
                 Text(
-                    'Para despejar la niebla mientras caminas con la pantalla apagada, Bruma necesita tu ubicación también en segundo plano. Solo se usa durante una sesión de exploración que tú inicias.',
+                    'Para despejar la niebla mientras te mueves con la pantalla apagada, Bruma necesita tu ubicación también en segundo plano. Solo se usa durante una sesión de exploración que tú inicias.',
                     style: BrText.ui(15, color: Br.textCalm, height: 1.5)),
                 const SizedBox(height: 22),
                 step(1, 'Mientras usas la app', 'Ventana de Android · ubicación precisa', step1, !step1),

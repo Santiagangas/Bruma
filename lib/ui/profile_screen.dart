@@ -231,7 +231,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('TU ATLAS · SIN CUENTA', style: BrText.mono(10.5, tracking: .14)),
               const SizedBox(height: 4),
-              Text(titleFor(lvl), style: BrText.display(30, height: 1.05)),
+              Text(titleFor(lvl), style: BrText.display(22, height: 1.2)),
               const SizedBox(height: 4),
               Text(since == null ? 'Aún sin explorar' : 'Explorando desde el ${fmtDate(since)}',
                   style: BrText.ui(13, color: Br.textMuted)),
@@ -301,11 +301,11 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
               const SizedBox(width: 12),
               Expanded(
                 child: Text('Tu mapa no sale de este teléfono',
-                    style: BrText.display(25, height: 1.1)),
+                    style: BrText.display(19, height: 1.25)),
               ),
             ]),
             const SizedBox(height: 14),
-            Row(children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
               for (final (i, label) in const [(0, 'cuentas'), (1, 'servidores'), (2, 'datos compartidos')]) ...[
                 if (i > 0) const SizedBox(width: 8),
                 Expanded(
@@ -467,7 +467,8 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
           ]),
         ),
         const SizedBox(height: 12),
-        Row(children: [
+        IntrinsicHeight(
+          child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Expanded(
             child: _DataButton(
               icon: BrIcons.export,
@@ -487,7 +488,7 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
               onTap: _import,
             ),
           ),
-        ]),
+        ])),
         const SizedBox(height: 12),
         Text('El respaldo es un único archivo que tú guardas donde quieras. Bruma no lo sube a ningún sitio.',
             style: BrText.ui(12, color: Br.textMuted, height: 1.5)),
@@ -542,22 +543,21 @@ class _DataButton extends StatelessWidget {
   Widget build(BuildContext context) => SurfaceCard(
         onTap: onTap,
         padding: const EdgeInsets.all(14),
-        child: SizedBox(
-          height: 60,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              BrIcon(icon, size: 22, color: Br.green),
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title, style: BrText.ui(14, weight: FontWeight.w700)),
-                Text(subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: BrText.ui(11.5, color: Br.textMuted)),
-              ]),
-            ],
-          ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            BrIcon(icon, size: 22, color: Br.green),
+            const SizedBox(height: 10),
+            const Spacer(),
+            // The title may wrap to two lines on narrow phones; the card
+            // grows instead of overflowing.
+            Text(title, style: BrText.ui(14, weight: FontWeight.w700, height: 1.25)),
+            const SizedBox(height: 2),
+            Text(subtitle,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: BrText.ui(11.5, color: Br.textMuted, height: 1.3)),
+          ],
         ),
       );
 }

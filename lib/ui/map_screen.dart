@@ -372,11 +372,7 @@ class _Hud extends StatelessWidget {
     final lvl = levelFor(xp);
     final from = xpForLevel(lvl), to = xpForLevel(lvl + 1);
     final frac = (xp - from) / (to - from);
-    final city = state.currentCity;
-    final pct = city == null ? null : state.cityPercent(city);
-    final name = city?.name.toUpperCase() ??
-        (state.tracking ? 'BUSCANDO CIUDAD…' : 'SIN CIUDAD');
-    return Row(children: [
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Semantics(
         button: true,
         label: 'Nivel $lvl, ${(frac * 100).round()} % hacia el nivel ${lvl + 1}',
@@ -384,64 +380,7 @@ class _Hud extends StatelessWidget {
         child: GestureDetector(onTap: onLevel, child: LevelRing(level: lvl, progress: frac)),
       ),
       const SizedBox(width: 8),
-      Expanded(
-        child: GestureDetector(
-          onTap: onLevel,
-          child: Container(
-            height: 56,
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            decoration: BoxDecoration(
-              color: Br.bg,
-              borderRadius: BorderRadius.circular(28),
-              border: Border.all(color: Br.border),
-              boxShadow: Br.shadow,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Expanded(
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 400),
-                        layoutBuilder: (current, previous) => Stack(
-                          alignment: Alignment.centerLeft,
-                          children: [...previous, ?current],
-                        ),
-                        child: Text(name,
-                            key: ValueKey(name),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: BrText.mono(10, tracking: .14)),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    if (pct == null)
-                      Text('—', style: BrText.display(22))
-                    else
-                      TweenAnimationBuilder<double>(
-                        tween: Tween(end: pct),
-                        duration: const Duration(milliseconds: 700),
-                        curve: Br.curve,
-                        builder: (_, v, _) =>
-                            Text(fmtPercent(v), style: BrText.display(22)),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                BrBar(
-                  value: (pct ?? 0) / 100,
-                  height: 3,
-                  color: Br.green,
-                  minWidth: pct == null ? 0 : 8,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      Expanded(child: ScaleSlider(state: state)),
       const SizedBox(width: 8),
       MapButton(
         label: 'Estadísticas',
@@ -452,6 +391,268 @@ class _Hud extends StatelessWidget {
         child: const BrIcon(BrIcons.stats),
       ),
     ]);
+  }
+}
+
+/// One step of the scale slider: how much of an area is free of fog.
+class _Scope {
+  const _Scope(this.key, this.name, this.kind, this.pct, this.km2, this.totalKm2);
+  final String key;
+  final String name;
+  final String kind;
+
+  /// Null while the area is unknown (e.g. still looking up the city).
+  final double? pct;
+  final double km2;
+  final double totalKm2;
+}
+
+/// "Localidad Chapinero" -> "Chapinero", "Bogotá ciudad" -> "Bogotá",
+/// "Bogotá Distrito Capital - Municipio" -> "Bogotá Distrito Capital".
+String _shortName(City c) {
+  var n = c.name
+      .replaceFirst(RegExp(r'\s+-\s+Municipio$', caseSensitive: false), '')
+      .replaceFirst(RegExp(r'^Perímetro Urbano\s+', caseSensitive: false), '');
+  final label = c.label.toLowerCase();
+  final lower = n.toLowerCase();
+  if (lower.startsWith('$label ') && n.length > label.length + 1) {
+    n = n.substring(label.length + 1);
+  } else if (lower.endsWith(' $label') && n.length > label.length + 1) {
+    n = n.substring(0, n.length - label.length - 1); // "Bogotá ciudad"
+  }
+  return n;
+}
+
+/// "13,8 km²", "1 141 748 km²", "149 millones de km²".
+String _fmtArea(double km2) {
+  if (km2 >= 1e6) return '${fmtInt(km2 / 1e6)} millones de km²';
+  if (km2 >= 100) return '${fmtInt(km2)} km²';
+  return '${fmtDec(km2, 1)} km²';
+}
+
+/// The HUD pill with the explored share of your locality, city, region,
+/// country and the world. Tap or swipe sideways to change scale.
+class ScaleSlider extends StatefulWidget {
+  const ScaleSlider({super.key, required this.state});
+  final AppState state;
+
+  @override
+  State<ScaleSlider> createState() => _ScaleSliderState();
+}
+
+class _ScaleSliderState extends State<ScaleSlider> {
+  /// The chosen scale, kept while the app runs (survives tab changes).
+  static String? _chosen;
+  double _dragDx = 0;
+
+  /// Direction of the last change, for the slide animation.
+  int _dir = 1;
+
+  /// The scale indicator under the pill shows for a moment after a change.
+  bool _showDots = false;
+  Timer? _dotsTimer;
+
+  @override
+  void dispose() {
+    _dotsTimer?.cancel();
+    super.dispose();
+  }
+
+  List<_Scope> _scopes() {
+    final s = widget.state;
+    final out = <_Scope>[];
+    double? lastArea;
+    for (final k in AreaKind.values) {
+      final c = s.currentAreas[k];
+      if (c == null) {
+        if (k == AreaKind.ciudad) {
+          out.add(_Scope(k.name, s.tracking ? 'BUSCANDO MUNICIPIO…' : 'SIN MUNICIPIO',
+              City.defaultLabel(k), null, 0, 0));
+        }
+        continue;
+      }
+      // Two levels covering the same land (Bogotá D.C. is both municipality
+      // and department) show once, with the smaller level's name.
+      if (lastArea != null && (c.area - lastArea).abs() < lastArea * 0.02) {
+        continue;
+      }
+      lastArea = c.area;
+      out.add(_Scope(k.name, _shortName(c).toUpperCase(), c.label,
+          s.cityPercent(c), s.cityKm2(c), c.area / 1e6));
+    }
+    out.add(_Scope('mundo', 'MUNDO', 'Mundo', s.worldPercent, s.exploredKm2,
+        worldLandKm2));
+    return out;
+  }
+
+  /// The chosen scale if it is available here, else the smallest one.
+  int _index(List<_Scope> scopes) =>
+      math.max(0, scopes.indexWhere((e) => e.key == _chosen));
+
+  void _go(List<_Scope> scopes, int step) {
+    final i = (_index(scopes) + step + scopes.length) % scopes.length;
+    HapticFeedback.selectionClick();
+    _dotsTimer?.cancel();
+    _dotsTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _showDots = false);
+    });
+    setState(() {
+      _dir = step;
+      _chosen = scopes[i].key;
+      _showDots = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scopes = _scopes();
+    final si = _index(scopes);
+    final sc = scopes[si];
+    final world = sc.key == 'mundo';
+    final accent = world ? Br.gold : Br.green;
+    final pct = sc.pct;
+    final pctText = pct == null ? '—' : fmtPercent(pct);
+    final detail = pct == null
+        ? 'sin datos todavía'
+        : '$pctText explorado, ${fmtDec(sc.km2)} de ${_fmtArea(sc.totalKm2)}';
+
+    Widget slide(Widget child, Animation<double> a) {
+      final incoming = child.key == ValueKey(sc.key);
+      final dx = (incoming ? 0.3 : -0.3) * _dir;
+      return SlideTransition(
+        position: Tween(begin: Offset(dx, 0), end: Offset.zero).animate(a),
+        child: FadeTransition(opacity: a, child: child),
+      );
+    }
+
+    final pill = Container(
+      height: 56,
+      padding: const EdgeInsets.symmetric(horizontal: 18),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Br.bg,
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: world ? const Color(0x73D6B36A) : Br.border),
+        boxShadow: Br.shadow,
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 280),
+            switchInCurve: Br.curve,
+            switchOutCurve: Br.curve,
+            transitionBuilder: slide,
+            layoutBuilder: (current, previous) => Stack(
+              alignment: Alignment.center,
+              children: [...previous, ?current],
+            ),
+            // Name on top, percentage centred below: both get the full
+            // width, so long names and tiny world figures fit.
+            child: Column(
+              key: ValueKey(sc.key),
+              children: [
+                Text(sc.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: BrText.mono(9.5,
+                        weight: FontWeight.w600,
+                        tracking: .08,
+                        color: world ? Br.gold : Br.textMuted)),
+                const SizedBox(height: 2),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: pct == null
+                      ? Text('—', style: BrText.display(19))
+                      : TweenAnimationBuilder<double>(
+                          tween: Tween(end: pct),
+                          duration: const Duration(milliseconds: 700),
+                          curve: Br.curve,
+                          builder: (_, v, _) =>
+                              Text(fmtPercent(v), style: BrText.display(19)),
+                        ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 4),
+          BrBar(
+            key: ValueKey('bar-${sc.key}'),
+            value: (pct ?? 0) / 100,
+            height: 3,
+            color: accent,
+            minWidth: pct == null ? 0 : 8,
+          ),
+        ],
+      ),
+    );
+
+    final dots = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: Br.bg,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Br.border),
+      ),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        for (var i = 0; i < scopes.length; i++) ...[
+          if (i > 0) const SizedBox(width: 4),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 250),
+            curve: Br.curve,
+            width: i == si ? 14 : 5,
+            height: 5,
+            decoration: BoxDecoration(
+              color: i == si ? accent : Br.outline,
+              borderRadius: BorderRadius.circular(3),
+            ),
+          ),
+        ],
+        const SizedBox(width: 8),
+        Text(sc.kind,
+            style: BrText.ui(10, weight: FontWeight.w600, color: Br.textOnFog)),
+      ]),
+    );
+
+    return Semantics(
+      label: '${sc.kind} ${sc.name.toLowerCase()}: $detail.',
+      hint: 'Toca o desliza para cambiar de escala',
+      button: true,
+      excludeSemantics: true,
+      onIncrease: () => _go(scopes, 1),
+      onDecrease: () => _go(scopes, -1),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _go(scopes, 1),
+        onHorizontalDragStart: (_) => _dragDx = 0,
+        onHorizontalDragUpdate: (d) => _dragDx += d.delta.dx,
+        onHorizontalDragEnd: (d) {
+          final v = d.primaryVelocity ?? 0;
+          if (_dragDx.abs() > 24 || v.abs() > 300) {
+            _go(scopes, (_dragDx != 0 ? _dragDx : v) < 0 ? 1 : -1);
+          }
+        },
+        // The indicator floats under the pill without taking space, and
+        // only appears for a few seconds after changing scale.
+        child: Stack(clipBehavior: Clip.none, children: [
+          pill,
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 62,
+            child: IgnorePointer(
+              child: AnimatedOpacity(
+                opacity: _showDots ? 1 : 0,
+                duration: const Duration(milliseconds: 300),
+                curve: Br.curve,
+                child: Center(child: dots),
+              ),
+            ),
+          ),
+        ]),
+      ),
+    );
   }
 }
 
@@ -694,7 +895,7 @@ class _SessionCard extends StatelessWidget {
             ]),
             const SizedBox(height: 10),
             Wrap(spacing: 18, runSpacing: 6, children: [
-              figure(fmtDec(dist), unit, 'recorrido'),
+              figure(fmtDec(dist), unit, 'distancia'),
               figure(fmtDec(km2, 3), 'km²', 'despejado'),
               figure('+${fmtInt(gained)}', null, 'XP', color: Br.gold),
             ]),
@@ -869,7 +1070,7 @@ class _EmptyCard extends StatelessWidget {
             Text('Tu mapa está en blanco.',
                 style: BrText.display(24, height: 1.1)),
             const SizedBox(height: 10),
-            Text('Da tus primeros pasos: cada 30 m de camino aparecen las calles.',
+            Text('Empieza a explorar: cada 30 m de recorrido aparecen las calles.',
                 style: BrText.ui(13, color: Br.textMuted, height: 1.45)),
             const SizedBox(height: 10),
             PrimaryButton('Iniciar exploración',

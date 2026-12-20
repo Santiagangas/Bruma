@@ -130,7 +130,7 @@ class _Bottom extends StatelessWidget {
           children: [
             MonoLabel(step, color: stepColor),
             const SizedBox(height: 18),
-            Text(title, style: BrText.display(46, height: 1.02, spacing: -0.46)),
+            Text(title, style: BrText.display(34, height: 1.02, spacing: -0.34)),
             const SizedBox(height: 18),
             Text(body, style: BrText.ui(16, color: bodyColor, height: 1.5)),
             const SizedBox(height: 28),
@@ -315,7 +315,7 @@ class _Page2 extends StatelessWidget {
           child: _Bottom(
             step: '02 / 03',
             title: 'Cada paso revela un nuevo territorio.',
-            body: 'Al caminar despejas un círculo perfecto de 30 metros. Calle a calle, tu mapa se vuelve real.',
+            body: 'Al moverte despejas un círculo perfecto de 30 metros. Calle a calle, tu mapa se vuelve real.',
             index: 1,
             onNext: onNext,
           ),
@@ -454,7 +454,7 @@ class _Page3 extends StatelessWidget {
               child: SvgPicture.string(_phoneArt, width: 200, height: 150),
             ),
             const SizedBox(height: 36),
-            Text('Tu aventura empieza aquí.', style: BrText.display(46, height: 1.02, spacing: -0.46)),
+            Text('Tu aventura empieza aquí.', style: BrText.display(34, height: 1.02, spacing: -0.34)),
             const SizedBox(height: 14),
             Text('Bruma es solo tuya. Nadie más ve tu mapa.',
                 style: BrText.ui(16, color: Br.textCalm, height: 1.5)),

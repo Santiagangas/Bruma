@@ -13,7 +13,7 @@ int xpForLevel(int level) => 100 * (level - 1) * (level - 1);
 
 String titleFor(int level) {
   if (level < 3) return 'Aprendiz de la bruma';
-  if (level < 6) return 'Caminante';
+  if (level < 6) return 'Curioso';
   if (level < 10) return 'Explorador';
   if (level < 15) return 'Rastreador';
   if (level < 20) return 'Cartógrafo';
@@ -65,7 +65,7 @@ const completedCityPercent = 90.0;
 /// Badge families: the shape tells the family, the glyph the achievement.
 enum BadgeFamily {
   habitos('Hábitos', 'Círculo · constancia y horarios'),
-  distancia('Distancia', 'Hexágono · kilómetros caminados'),
+  distancia('Distancia', 'Hexágono · kilómetros'),
   territorio('Territorio', 'Rombo · niebla despejada y ciudades'),
   hallazgos('Hallazgos', 'Octágono · lugares misteriosos');
 
@@ -118,7 +118,7 @@ String _cityPct(Stats s) => s.maxCityName == null
 
 final badges = <Achievement>[
   // Hábitos
-  Achievement('h_first', BadgeFamily.habitos, 'Primeros pasos',
+  Achievement('h_first', BadgeFamily.habitos, 'Primera salida',
       'Completa tu primera sesión.',
       icon: BrIcons.steps,
       target: 1,
@@ -171,11 +171,11 @@ final badges = <Achievement>[
   for (final (km, name) in [
     (10, 'Primeros 10 km'),
     (50, '50 kilómetros'),
-    (100, '100 kilómetros recorridos'),
+    (100, '100 kilómetros'),
     (500, '500 kilómetros'),
   ])
     Achievement('d_$km', BadgeFamily.distancia, name,
-        'Camina $km km en total.',
+        'Suma $km km en total.',
         text: '$km',
         unit: 'KM',
         target: km.toDouble(),

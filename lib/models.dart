@@ -86,9 +86,21 @@ class Poi {
       );
 }
 
+/// Real administrative levels shown in the map's scale slider, smallest
+/// first. [urbana] is a city's urban area when OSM maps it apart from the
+/// municipality (Bogotá). [ciudad] is the municipality: the only kind that
+/// counts as a "city" for XP, badges and the "new city" moment.
+enum AreaKind { localidad, urbana, ciudad, region, pais }
+
 class City {
-  City({required this.id, required this.name, required this.geojson})
-      : shape = GeoShape.fromGeoJson(
+  City({
+    required this.id,
+    required this.name,
+    required this.geojson,
+    this.kind = AreaKind.ciudad,
+    String? label,
+  })  : label = label ?? defaultLabel(kind),
+        shape = GeoShape.fromGeoJson(
             jsonDecode(geojson) as Map<String, dynamic>)! {
     area = shape.areaM2();
   }
@@ -96,10 +108,25 @@ class City {
   final String id;
   final String name;
   final String geojson;
+  final AreaKind kind;
+
+  /// What this area is called locally: "Localidad", "Departamento"…
+  final String label;
   final GeoShape shape;
   late final double area;
 
-  /// Percentage of the city covered by [explored] cells.
+  static String defaultLabel(AreaKind k) => switch (k) {
+        AreaKind.localidad => 'Localidad',
+        AreaKind.urbana => 'Ciudad',
+        AreaKind.ciudad => 'Municipio',
+        AreaKind.region => 'Región',
+        AreaKind.pais => 'País',
+      };
+
+  static AreaKind kindFromName(String? name) => AreaKind.values
+      .firstWhere((k) => k.name == name, orElse: () => AreaKind.ciudad);
+
+  /// Percentage of the area covered by [explored] cells.
   double percent(int explored) {
     if (area <= 0) return 0;
     final p = explored * Cells.cellAreaM2(shape.centerLat) / area * 100;

@@ -106,7 +106,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
-    if (_foreground) _pump();
+    s.setForeground(_foreground);
+    if (_foreground) {
+      _pump();
+      // Back in the app: maybe there is signal again for what was pending.
+      unawaited(s.syncPending());
+    }
   }
 
   void _onFocus() {

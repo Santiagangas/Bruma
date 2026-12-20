@@ -67,22 +67,21 @@ class FogTone {
   final Color color;
 }
 
-/// Typography: Instrument Serif for figures and headlines, Manrope for the
-/// interface, IBM Plex Mono for map data and labels.
+/// Typography: Sora everywhere. Figures and headlines use 600 with -2.5 %
+/// tracking, the interface 400–800, and map data and labels 500 in small
+/// caps with wide tracking.
 abstract final class BrText {
-  static const serif = 'InstrumentSerif';
-  static const sans = 'Manrope';
-  static const monoFont = 'IBMPlexMono';
+  static const sans = 'Sora';
 
   static TextStyle display(double size,
           {Color color = Br.text, double height = 1, double? spacing}) =>
       TextStyle(
-        fontFamily: serif,
+        fontFamily: sans,
         fontSize: size,
         height: height,
         color: color,
-        fontWeight: FontWeight.w400,
-        letterSpacing: spacing,
+        fontWeight: FontWeight.w600,
+        letterSpacing: spacing ?? size * -0.025,
       );
 
   static TextStyle ui(double size,
@@ -99,13 +98,13 @@ abstract final class BrText {
         fontStyle: style,
       );
 
-  /// Monospace label. [tracking] is in em, as in the design (e.g. .16em).
+  /// Data label. [tracking] is in em, as in the design (e.g. .16em).
   static TextStyle mono(double size,
           {Color color = Br.textMuted,
           double tracking = 0,
-          FontWeight weight = FontWeight.w400}) =>
+          FontWeight weight = FontWeight.w500}) =>
       TextStyle(
-        fontFamily: monoFont,
+        fontFamily: sans,
         fontSize: size,
         color: color,
         letterSpacing: size * tracking,

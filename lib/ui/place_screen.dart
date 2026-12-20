@@ -147,7 +147,7 @@ class _PlaceScreenState extends State<PlaceScreen> {
                   Text('HALLAZGO Nº ${s.discoveryNumber(poi)}', style: BrText.mono(11, tracking: .08)),
                 ]),
                 const SizedBox(height: 16),
-                Text(poi.name, style: BrText.display(40)),
+                Text(poi.name, style: BrText.display(30, height: 1.1)),
                 const SizedBox(height: 4),
                 Text(city?.name ?? 'Fuera de tus ciudades',
                     style: BrText.ui(14, color: Br.textMuted)),

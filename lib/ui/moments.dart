@@ -156,7 +156,7 @@ class _DiscoveryMomentState extends State<DiscoveryMoment>
                       textAlign: TextAlign.center,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
-                      style: BrText.display(42, height: 1.02)),
+                      style: BrText.display(30, height: 1.02)),
                   const SizedBox(height: 6),
                   Text(
                       city == null ? poi.info.label : '${poi.info.label} · ${city.name}',
@@ -182,7 +182,7 @@ class _DiscoveryMomentState extends State<DiscoveryMoment>
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
                       Row(children: [
                         Text('+${fmtInt(widget.xp)} XP',
-                            style: BrText.display(44, color: Br.gold)),
+                            style: BrText.display(34, color: Br.gold)),
                         const Spacer(),
                         Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
                           Text(fmtWhen(when, capital: true),
@@ -360,12 +360,12 @@ class _LevelMomentState extends State<LevelMoment> with SingleTickerProviderStat
                         child: Opacity(
                           opacity: 1 - roll,
                           child: Text('${lvl - 1}',
-                              style: BrText.display(132, spacing: -2.6)),
+                              style: BrText.display(116)),
                         ),
                       ),
                       Transform.translate(
                         offset: Offset(0, 110 * (1 - roll)),
-                        child: Text('$lvl', style: BrText.display(132, spacing: -2.6)),
+                        child: Text('$lvl', style: BrText.display(116)),
                       ),
                     ]),
                   ),
@@ -378,7 +378,7 @@ class _LevelMomentState extends State<LevelMoment> with SingleTickerProviderStat
               top: 438,
               child: Column(children: [
                 Text(titleFor(lvl),
-                    textAlign: TextAlign.center, style: BrText.display(36, height: 1.05)),
+                    textAlign: TextAlign.center, style: BrText.display(28, height: 1.15)),
                 const SizedBox(height: 8),
                 Text('Tu nuevo título. La ciudad empieza a tener tu forma.',
                     textAlign: TextAlign.center,
@@ -591,7 +591,7 @@ class _BadgeSheetState extends State<BadgeSheet> with SingleTickerProviderStateM
                       : 'INSIGNIA BLOQUEADA',
               style: BrText.mono(11, color: earned ? Br.gold : Br.textMuted, tracking: .18)),
           const SizedBox(height: 10),
-          Text(b.name, textAlign: TextAlign.center, style: BrText.display(44)),
+          Text(b.name, textAlign: TextAlign.center, style: BrText.display(34)),
           const SizedBox(height: 14),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 300),
@@ -764,7 +764,7 @@ class _CityMomentState extends State<CityMoment> with SingleTickerProviderStateM
                   const SizedBox(height: 6),
                   Text(c.name,
                       textAlign: TextAlign.center,
-                      style: BrText.display(72, height: .95, spacing: 72 * (.01 + .3 * (1 - t)))),
+                      style: BrText.display(50, height: .95, spacing: 50 * (.01 + .3 * (1 - t)))),
                   const SizedBox(height: 6),
                   Text(n <= 1 ? 'Tu primer municipio' : 'Tu $n.º municipio',
                       style: BrText.ui(14, color: Br.textSoft)),

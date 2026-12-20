@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
@@ -11,9 +12,64 @@ import 'game/progress.dart';
 import 'geo/cells.dart';
 import 'models.dart';
 import 'services/osm.dart';
+import 'services/tracker.dart';
 
 /// Land area of the Earth, used for the "% of the world" figure.
 const worldLandKm2 = 148940000.0;
+
+/// Gaps between two fixes up to this long are filled with a straight line:
+/// enough for a bus losing GPS for a minute on a mountain road.
+const maxGapMeters = 1500.0;
+
+/// Faster than this (162 km/h) a gap is treated as a GPS jump or a flight
+/// and is not filled.
+const maxGapSpeed = 45.0;
+
+/// From this speed on (about 29 km/h) you are in a vehicle: places are not
+/// downloaded on the way, only noted to fetch later.
+const vehicleSpeed = 8.0;
+
+/// A GPS reading, whatever produced it (the location stream today, batches
+/// from a native service later).
+class Fix {
+  const Fix(this.lat, this.lon,
+      {required this.accuracy,
+      required this.time,
+      this.speed = -1,
+      this.heading = -1});
+
+  factory Fix.fromPosition(Position p) => Fix(p.latitude, p.longitude,
+      accuracy: p.accuracy, time: p.timestamp, speed: p.speed, heading: p.heading);
+
+  final double lat;
+  final double lon;
+  final double accuracy;
+  final DateTime time;
+
+  /// m/s, negative when unknown.
+  final double speed;
+
+  /// Degrees, negative when unknown.
+  final double heading;
+
+  /// Readings from the native service, one CSV line each:
+  /// lat,lon,accuracy,timeMillis,speed,heading.
+  static List<Fix> parseAll(String csv) {
+    final out = <Fix>[];
+    for (final line in csv.split('\n')) {
+      final f = line.split(',');
+      if (f.length < 6) continue;
+      final v = [for (final x in f) double.tryParse(x)];
+      if (v.any((x) => x == null)) continue;
+      out.add(Fix(v[0]!, v[1]!,
+          accuracy: v[2]!,
+          time: DateTime.fromMillisecondsSinceEpoch(v[3]!.toInt()),
+          speed: v[4]!,
+          heading: v[5]!));
+    }
+    return out;
+  }
+}
 
 /// A place you passed through, in grid units (see [Cells]), with the radius
 /// of fog it clears, also in grid units.
@@ -79,8 +135,24 @@ Future<Map<String, int>> _countInBackground(
     Isolate.run(() => _countCellsPerCity(cells, geo));
 
 class AppState extends ChangeNotifier {
-  final Store _store = Store();
-  final OsmClient _osm = OsmClient();
+  AppState({Store? store, OsmClient? osm, NativeTracker? tracker})
+      : _store = store ?? Store(),
+        _osm = osm ?? OsmClient(),
+        _native = tracker ?? (NativeTracker.supported ? NativeTracker() : null);
+
+  final Store _store;
+  final OsmClient _osm;
+
+  /// The native recording service (Android); null elsewhere.
+  final NativeTracker? _native;
+
+  /// The current session is recorded by [_native] rather than the Flutter
+  /// location stream.
+  bool _nativeSession = false;
+  StreamSubscription<String>? _nativeSub;
+
+  /// Whether the app is on screen (readings are then delivered live).
+  bool _foreground = true;
 
   final Set<int> cells = {};
   final Map<int, List<int>> buckets = {};
@@ -94,7 +166,13 @@ class AppState extends ChangeNotifier {
 
   final Map<String, Poi> pois = {};
   final Set<int> _poiTiles = {};
+  /// Municipalities you have explored (the "cities" of badges and XP).
   final List<City> cities = [];
+
+  /// Localities, regions and countries, for the scale slider.
+  final List<City> areas = [];
+
+  /// Explored cells per area id (cities and [areas]).
   final Map<String, int> cityCells = {};
   final Map<String, int> unlocked = {};
   final Map<String, int> days = {};
@@ -117,6 +195,9 @@ class AppState extends ChangeNotifier {
   LatLng? lastKnown;
   double? accuracy;
   City? currentCity;
+
+  /// The known area of each kind around you (city included).
+  final Map<AreaKind, City> currentAreas = {};
 
   /// Direction of travel in degrees, when moving.
   double? heading;
@@ -143,19 +224,52 @@ class AppState extends ChangeNotifier {
   Stream<GameEvent> get events => _events.stream;
 
   StreamSubscription<Position>? _sub;
-  Position? _lastFix;
+  Fix? _lastFix;
   Future<void> _chain = Future.value();
   DateTime _lastMetaSave = DateTime.fromMillisecondsSinceEpoch(0);
 
-  // City lookups are throttled (Nominatim allows 1 request per second, and
+  /// Current speed in m/s (from the GPS, or measured between fixes).
+  double _speed = 0;
+  bool get _inVehicle => _speed > vehicleSpeed;
+
+  // Network use. After a failure (no signal) nothing is attempted until
+  // [_netRetryAt], with a growing wait, so the radio is not kept busy in
+  // places without coverage.
+  DateTime _netRetryAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _netFails = 0;
+  bool get _netAllowed => DateTime.now().isAfter(_netRetryAt);
+
+  void _netFailed() {
+    _netFails++;
+    final minutes = math.min(15, 1 << math.min(_netFails, 4)); // 2, 4, 8, 15
+    _netRetryAt = DateTime.now().add(Duration(minutes: minutes));
+  }
+
+  void _netOk() {
+    final wasDown = _netFails > 0;
+    _netFails = 0;
+    _netRetryAt = DateTime.fromMillisecondsSinceEpoch(0);
+    if (wasDown) unawaited(_drainPending());
+  }
+
+  // Area lookups are throttled (Nominatim allows 1 request per second, and
   // we need far less than that).
   bool _cityBusy = false;
   DateTime _lastCityLookup = DateTime.fromMillisecondsSinceEpoch(0);
   final List<LatLng> _cityMisses = [];
 
-  // POI downloads, one tile at a time.
-  final List<int> _tileQueue = [];
-  final Map<int, DateTime> _tileFailures = {};
+  /// Where localities, regions and countries were already looked up this
+  /// run, so a place without a locality is not asked about again and again.
+  final List<LatLng> _areaChecks = [];
+
+  /// Places explored without signal whose municipality, locality… are still
+  /// unknown. Saved, and looked up as soon as there is internet again.
+  final List<LatLng> _pendingAreas = [];
+  DateTime _lastPendingRun = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Zoom-14 tiles whose places still have to be downloaded, the most urgent
+  /// first. Saved, so tiles crossed without signal are fetched later.
+  final List<int> _pendingTiles = [];
   bool _tilesBusy = false;
 
   // ---------------------------------------------------------------- loading
@@ -166,8 +280,45 @@ class AppState extends ChangeNotifier {
     // Award badges already earned with existing progress, without a
     // celebration for each one.
     await _checkBadges(DateTime.now(), silent: true);
+    await _restoreSession();
     ready = true;
     notifyListeners();
+    // Anything left pending from a trip without signal.
+    unawaited(_drainPending());
+  }
+
+  /// Picks up what the native service recorded while the app was closed:
+  /// the session goes on if it is still running, or is closed if it was
+  /// stopped from the notification.
+  Future<void> _restoreSession() async {
+    final native = _native;
+    if (native == null) return;
+    try {
+      final st = await native.status();
+      final saved = int.tryParse((await _store.loadMeta())['session_start'] ?? '');
+      if (st.running) {
+        _nativeSession = true;
+        tracking = true;
+        sessionStart = saved != null
+            ? DateTime.fromMillisecondsSinceEpoch(saved)
+            : st.since ?? DateTime.now();
+        sessionMeters = 0;
+        sessionCells = 0;
+        sessionXpStart = xp;
+        _listenNative();
+        await native.setLive(_foreground);
+        await _pullNative();
+      } else {
+        await _pullNative();
+        if (saved != null) {
+          // Ended from the notification while the app was closed.
+          sessions++;
+          await _saveMeta(extra: const {'session_start': ''});
+        }
+      }
+    } catch (e) {
+      debugPrint('No se pudo consultar el servicio de exploración: $e');
+    }
   }
 
   Future<void> _loadAll() async {
@@ -178,6 +329,7 @@ class AppState extends ChangeNotifier {
     pois.clear();
     _poiTiles.clear();
     cities.clear();
+    areas.clear();
     cityCells.clear();
     unlocked.clear();
     days.clear();
@@ -193,7 +345,9 @@ class AppState extends ChangeNotifier {
       pois[p.id] = p;
     }
     _poiTiles.addAll(await _store.loadPoiTiles());
-    cities.addAll(await _store.loadCities());
+    for (final c in await _store.loadCities()) {
+      (c.kind == AreaKind.ciudad ? cities : areas).add(c);
+    }
     unlocked.addAll(await _store.loadBadges());
     // Badges from older versions of the app no longer exist.
     unlocked.removeWhere((id, _) => badgeById(id) == null);
@@ -212,14 +366,21 @@ class AppState extends ChangeNotifier {
         notes[k.substring(5)] = v;
       }
     });
+    _pendingAreas
+      ..clear()
+      ..addAll(_decodePoints(meta['pending_areas']));
+    _pendingTiles
+      ..clear()
+      ..addAll(_decodeInts(meta['pending_tiles']));
     final lat = double.tryParse(meta['last_lat'] ?? '');
     final lon = double.tryParse(meta['last_lon'] ?? '');
     if (lat != null && lon != null) lastKnown = LatLng(lat, lon);
     currentCity = null;
+    currentAreas.clear();
 
-    if (cities.isNotEmpty) {
+    if (cities.isNotEmpty || areas.isNotEmpty) {
       cityCells.addAll(await _countInBackground(
-          cellList, {for (final c in cities) c.id: c.geojson}));
+          cellList, {for (final c in allAreas) c.id: c.geojson}));
     }
     if (lastKnown != null) _updateCurrentCity(lastKnown!);
     cellsVersion.value++;
@@ -265,6 +426,9 @@ class AppState extends ChangeNotifier {
   double get worldPercent => exploredKm2 / worldLandKm2 * 100;
 
   double cityPercent(City c) => c.percent(cityCells[c.id] ?? 0);
+
+  /// Cities plus localities, regions and countries.
+  Iterable<City> get allAreas => cities.followedBy(areas);
 
   double cityKm2(City c) =>
       (cityCells[c.id] ?? 0) * Cells.cellAreaM2(c.shape.centerLat) / 1e6;
@@ -391,39 +555,46 @@ class AppState extends ChangeNotifier {
   }
 
   /// Starts an exploration session. With [background] the phone keeps
-  /// exploring with the screen off (shows a fixed notification).
+  /// exploring with the screen off and after closing the app (shows a fixed
+  /// notification); otherwise only while the app is open.
   Future<String?> startTracking({bool background = true}) async {
     if (tracking) return null;
     final error = await _ensurePermission();
     if (error != null) return error;
-    final settings = AndroidSettings(
-      accuracy: LocationAccuracy.best,
-      distanceFilter: 5,
-      intervalDuration: const Duration(seconds: 2),
-      foregroundNotificationConfig: background
-          ? const ForegroundNotificationConfig(
-              notificationTitle: 'Bruma está explorando',
-              notificationText: 'Despejando la niebla a tu paso',
-              notificationChannelName: 'Exploración',
-              enableWakeLock: true,
-              setOngoing: true,
-            )
-          : null,
-    );
     sessionStart = DateTime.now();
     sessionMeters = 0;
     sessionCells = 0;
     sessionXpStart = xp;
     _lastFix = null;
-    _sub = Geolocator.getPositionStream(locationSettings: settings).listen(
-      (p) => _chain = _chain.then((_) => _onFix(p)).catchError((Object e) {
-        debugPrint('Error procesando posición: $e');
-      }),
-      onError: (Object e) {
-        debugPrint('Error de GPS: $e');
-        stopTracking();
-      },
-    );
+    final native = _native;
+    if (background && native != null) {
+      await _saveMeta(extra: {
+        'session_start': '${sessionStart!.millisecondsSinceEpoch}',
+      });
+      _nativeSession = true;
+      _listenNative();
+      await native.start(live: _foreground);
+    } else {
+      _nativeSession = false;
+      final settings = AndroidSettings(
+        accuracy: LocationAccuracy.best,
+        // Every 5 s or 10 m is plenty: each point clears 30 m and the gaps
+        // between points are filled, and it lets the GPS rest more.
+        distanceFilter: 10,
+        intervalDuration: const Duration(seconds: 5),
+      );
+      _sub = Geolocator.getPositionStream(locationSettings: settings).listen(
+        (p) => _chain = _chain
+            .then((_) => processFix(Fix.fromPosition(p)))
+            .catchError((Object e) {
+          debugPrint('Error procesando posición: $e');
+        }),
+        onError: (Object e) {
+          debugPrint('Error de GPS: $e');
+          stopTracking();
+        },
+      );
+    }
     tracking = true;
     notifyListeners();
     return null;
@@ -434,12 +605,55 @@ class AppState extends ChangeNotifier {
     _sub = null;
     if (!tracking) return;
     tracking = false;
+    if (_nativeSession) {
+      _nativeSession = false;
+      await _native?.stop();
+      await _pullNative();
+      await _nativeSub?.cancel();
+      _nativeSub = null;
+    }
     sessionStart = null;
     moving = false;
     sessions++;
-    await _saveMeta();
+    await _saveMeta(extra: const {'session_start': ''});
     await _checkBadges(DateTime.now());
     notifyListeners();
+  }
+
+  void _listenNative() {
+    _nativeSub ??= _native?.events.listen((e) {
+      if (e == 'stopped') {
+        unawaited(stopTracking()); // from the notification's Stop button
+      } else {
+        unawaited(_pullNative());
+      }
+    });
+  }
+
+  /// Processes the readings the native service has collected.
+  Future<void> _pullNative() {
+    final native = _native;
+    if (native == null) return Future.value();
+    return _chain = _chain.then((_) async {
+      final fixes = Fix.parseAll(await native.take());
+      for (var i = 0; i < fixes.length; i++) {
+        // A long backlog (the app was closed) updates the screen once.
+        await processFix(fixes[i], notify: i == fixes.length - 1);
+      }
+    }).catchError((Object e) {
+      debugPrint('Error procesando el recorrido: $e');
+    });
+  }
+
+  /// Tells the session whether the app is on screen: live readings for the
+  /// map, or batches every minute or so to save battery.
+  void setForeground(bool value) {
+    if (_foreground == value) return;
+    _foreground = value;
+    if (_nativeSession) {
+      unawaited(_native?.setLive(value));
+      if (value) unawaited(_pullNative());
+    }
   }
 
   /// One-off location, used by the "centre on me" button when not exploring.
@@ -451,19 +665,21 @@ class AppState extends ChangeNotifier {
             const LocationSettings(accuracy: LocationAccuracy.high));
     position = LatLng(p.latitude, p.longitude);
     accuracy = p.accuracy;
+    _updateCurrentCity(position!);
+    unawaited(_maybeLookupCity(position!));
     notifyListeners();
     return null;
   }
 
-  Future<void> _onFix(Position p) async {
-    final here = LatLng(p.latitude, p.longitude);
+  /// Processes one GPS reading: clears fog, updates counters and saves.
+  /// Readings must arrive in time order.
+  Future<void> processFix(Fix p, {bool notify = true}) async {
+    final here = LatLng(p.lat, p.lon);
     position = here;
     accuracy = p.accuracy;
-    moving = p.speed > 0.5;
-    if (moving && p.heading >= 0) heading = p.heading;
     // Fixes this imprecise would reveal places you never went.
     if (p.accuracy > 40) {
-      notifyListeners();
+      if (notify) notifyListeners();
       return;
     }
 
@@ -482,13 +698,17 @@ class AppState extends ChangeNotifier {
     }
 
     final last = _lastFix;
+    var measured = -1.0;
     if (last != null) {
-      final from = LatLng(last.latitude, last.longitude);
+      final from = LatLng(last.lat, last.lon);
       final d = quickDistance(from, here);
-      final dt = p.timestamp.difference(last.timestamp).inMilliseconds.abs() / 1000;
-      // Fill the gap between fixes, unless it looks like a GPS jump.
-      if (d < 300 && dt < 300 && (dt == 0 || d / dt < 45)) {
-        final steps = (d / 10).ceil().clamp(1, 30);
+      final dt = p.time.difference(last.time).inMilliseconds.abs() / 1000;
+      if (dt > 0) measured = d / dt;
+      // Fill the gap between fixes, unless it looks like a GPS jump or a
+      // flight: walking, cycling, car and bus all stay well below the limit.
+      final plausible = dt == 0 ? d < 50 : measured < maxGapSpeed;
+      if (d < maxGapMeters && dt < 300 && plausible) {
+        final steps = (d / 10).ceil().clamp(1, (maxGapMeters / 10).ceil());
         for (var i = 1; i <= steps; i++) {
           final t = i / steps;
           reveal(LatLng(from.latitude + (here.latitude - from.latitude) * t,
@@ -505,6 +725,9 @@ class AppState extends ChangeNotifier {
     } else {
       reveal(here);
     }
+    _speed = p.speed >= 0 ? p.speed : math.max(0, measured);
+    moving = _speed > 0.5;
+    if (moving && p.heading >= 0) heading = p.heading;
     _lastFix = p;
     lastKnown = here;
 
@@ -517,7 +740,7 @@ class AppState extends ChangeNotifier {
       sessionCells += fresh.length;
       if (now.hour >= 22 || now.hour < 4) nightCells += fresh.length;
       if (now.hour >= 4 && now.hour < 8) earlyCells += fresh.length;
-      for (final c in cities) {
+      for (final c in allAreas) {
         for (final k in fresh) {
           if (c.shape.containsCell(k)) {
             cityCells[c.id] = (cityCells[c.id] ?? 0) + 1;
@@ -540,14 +763,15 @@ class AppState extends ChangeNotifier {
     await _checkPlaces(here, now);
     _queuePoiTiles(here);
     unawaited(_maybeLookupCity(here));
+    unawaited(_drainPending());
     await _checkBadges(now);
     final levelAfter = level;
     if (levelAfter > levelBefore) {
       _events.add(GameEvent(EventKind.level, level: levelAfter));
     }
     final gained = xp - xpBefore;
-    if (gained > 0) gain.value = (gain.value.$1 + 1, gained);
-    notifyListeners();
+    if (gained > 0 && notify) gain.value = (gain.value.$1 + 1, gained);
+    if (notify) notifyListeners();
   }
 
   Map<String, String> _metaValues() {
@@ -562,13 +786,16 @@ class AppState extends ChangeNotifier {
           'dist:$today': dayMeters[today]!.toStringAsFixed(1),
         if (lastKnown != null) 'last_lat': '${lastKnown!.latitude}',
         if (lastKnown != null) 'last_lon': '${lastKnown!.longitude}',
+        'pending_areas': jsonEncode(
+            [for (final q in _pendingAreas) [q.latitude, q.longitude]]),
+        'pending_tiles': jsonEncode(_pendingTiles),
       };
   }
 
-  Future<void> _saveMeta() async {
+  Future<void> _saveMeta({Map<String, String> extra = const {}}) async {
     _lastMetaSave = DateTime.now();
     await _store.saveProgress(
-        newCells: const [], ts: 0, day: '', meta: _metaValues());
+        newCells: const [], ts: 0, day: '', meta: {..._metaValues(), ...extra});
   }
 
   // ----------------------------------------------------------------- places
@@ -585,13 +812,18 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Notes the place tiles around [here] for download. In a vehicle only the
+  /// tile you are on is noted and nothing is downloaded until you slow down:
+  /// on a bus places go by too fast and a trip would mean hundreds of
+  /// downloads in a row.
   void _queuePoiTiles(LatLng here) {
-    final now = DateTime.now();
-    for (final t in OsmClient.neighbourhood(OsmClient.tileOf(here))) {
-      if (_poiTiles.contains(t) || _tileQueue.contains(t)) continue;
-      final failed = _tileFailures[t];
-      if (failed != null && now.difference(failed).inMinutes < 5) continue;
-      _tileQueue.add(t);
+    final centre = OsmClient.tileOf(here);
+    final wanted = _inVehicle ? [centre] : OsmClient.neighbourhood(centre);
+    // The tiles around you go first, ahead of older pending ones.
+    for (final t in wanted.reversed) {
+      if (_poiTiles.contains(t)) continue;
+      _pendingTiles.remove(t);
+      _pendingTiles.insert(0, t);
     }
     unawaited(_drainTiles());
   }
@@ -600,19 +832,28 @@ class AppState extends ChangeNotifier {
     if (_tilesBusy) return;
     _tilesBusy = true;
     try {
-      while (_tileQueue.isNotEmpty) {
-        final tile = _tileQueue.removeAt(0);
+      while (_pendingTiles.isNotEmpty && _netAllowed && !_inVehicle) {
+        final tile = _pendingTiles.first;
         try {
           final found = await _osm.poisInTile(tile);
+          _netOk();
           await _store.addPois(found, tile, DateTime.now().millisecondsSinceEpoch);
           _poiTiles.add(tile);
+          _pendingTiles.remove(tile);
+          final added = <Poi>[];
           for (final p in found) {
-            pois.putIfAbsent(p.id, () => p);
+            if (!pois.containsKey(p.id)) {
+              pois[p.id] = p;
+              added.add(p);
+            }
           }
+          await _discoverExplored(added);
+          await _saveMeta();
           notifyListeners();
         } catch (e) {
           debugPrint('No se pudieron descargar lugares: $e');
-          _tileFailures[tile] = DateTime.now();
+          _netFailed();
+          break;
         }
         await Future<void>.delayed(const Duration(seconds: 5));
       }
@@ -621,51 +862,183 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// Newly downloaded places you already walked past (e.g. without signal)
+  /// count as discovered. Only the first few get their own moment.
+  Future<void> _discoverExplored(List<Poi> fresh) async {
+    final now = DateTime.now();
+    var shown = 0;
+    for (final poi in fresh) {
+      if (poi.discovered != null) continue;
+      // Explored cells are within 30 m of your path, so look that much less
+      // far to match the live rule (path within the discovery radius).
+      final r = math.max(10.0, poi.discoverRadius - Cells.revealRadius);
+      if (!Cells.around(poi.point, r).any(cells.contains)) continue;
+      poi.discovered = now.millisecondsSinceEpoch;
+      await _store.markDiscovered(poi.id, poi.discovered!);
+      if (shown++ < 3) {
+        _events.add(GameEvent(EventKind.place, poi: poi, xp: poi.info.xp));
+      }
+    }
+    if (shown > 0) await _checkBadges(now);
+  }
+
   // ----------------------------------------------------------------- cities
 
   void _updateCurrentCity(LatLng here) {
-    City? found;
-    for (final c in cities) {
+    currentAreas.clear();
+    for (final c in allAreas) {
+      if (currentAreas.containsKey(c.kind)) continue;
       if (c.shape.contains(here.latitude, here.longitude)) {
-        found = c;
-        break;
+        currentAreas[c.kind] = c;
       }
     }
-    currentCity = found;
+    currentCity = currentAreas[AreaKind.ciudad];
   }
 
+  /// Looks up the municipality, locality, region and country around [here]
+  /// when some of them are not known yet. Without signal the place is saved
+  /// to look up later.
   Future<void> _maybeLookupCity(LatLng here) async {
-    if (currentCity != null || _cityBusy) return;
+    if (_cityBusy) return;
+    final needCity = currentCity == null;
+    final needOther = AreaKind.values.any((k) => !currentAreas.containsKey(k));
+    if (!needCity && !needOther) return;
     if (DateTime.now().difference(_lastCityLookup).inSeconds < 60) return;
-    for (final miss in _cityMisses) {
-      if (quickDistance(miss, here) < 1000) return;
+    if (needCity) {
+      for (final miss in _cityMisses) {
+        if (quickDistance(miss, here) < 1000) return;
+      }
+    } else {
+      for (final done in _areaChecks) {
+        if (quickDistance(done, here) < 2000) return;
+      }
+    }
+    _lastCityLookup = DateTime.now();
+    if (!_netAllowed) {
+      if (needCity) _addPendingArea(here);
+      return;
     }
     _cityBusy = true;
-    _lastCityLookup = DateTime.now();
     try {
-      final r = await _osm.cityAt(here);
-      final City? city = r == null
-          ? null
-          : City(id: r.id, name: r.name, geojson: r.geojson);
-      if (city == null ||
-          !city.shape.contains(here.latitude, here.longitude) ||
-          cities.any((c) => c.id == city.id)) {
-        _cityMisses.add(here);
-        return;
-      }
-      final counts = await _countInBackground(
-          cells.toList(), {city.id: city.geojson});
-      await _store.addCity(city, DateTime.now().millisecondsSinceEpoch);
-      cities.add(city);
-      cityCells[city.id] = counts[city.id] ?? 0;
-      _updateCurrentCity(here);
-      _events.add(GameEvent(EventKind.city, city: city, xp: xpPerCity));
-      await _checkBadges(DateTime.now());
-      notifyListeners();
+      await _identifyAreas(here);
+      _areaChecks.add(here);
+      if (needCity && currentCity == null) _cityMisses.add(here);
     } catch (e) {
-      debugPrint('No se pudo identificar la ciudad: $e');
+      debugPrint('No se pudo identificar la zona: $e');
+      _netFailed();
+      if (needCity) _addPendingArea(here);
     } finally {
       _cityBusy = false;
+    }
+  }
+
+  void _addPendingArea(LatLng p) {
+    for (final q in _pendingAreas) {
+      if (quickDistance(q, p) < 2000) return;
+    }
+    if (_pendingAreas.length >= 500) _pendingAreas.removeAt(0);
+    _pendingAreas.add(p);
+  }
+
+  /// Retries what was left pending without signal right away, e.g. when
+  /// the app comes back to the foreground.
+  Future<void> syncPending() {
+    _netFails = 0;
+    _netRetryAt = DateTime.fromMillisecondsSinceEpoch(0);
+    _lastPendingRun = DateTime.fromMillisecondsSinceEpoch(0);
+    return _drainPending();
+  }
+
+  /// Places and tiles still waiting for a connection.
+  int get pendingCount => _pendingAreas.length + _pendingTiles.length;
+
+  /// Looks up what was left pending without signal: areas first (they give
+  /// percentages and XP), then place tiles.
+  Future<void> _drainPending() async {
+    if (_cityBusy || !_netAllowed) return;
+    if (_pendingAreas.isEmpty && _pendingTiles.isEmpty) return;
+    if (DateTime.now().difference(_lastPendingRun).inMinutes < 2) return;
+    _lastPendingRun = DateTime.now();
+    _cityBusy = true;
+    try {
+      while (_pendingAreas.isNotEmpty && _netAllowed) {
+        final p = _pendingAreas.first;
+        try {
+          await _identifyAreas(p);
+        } catch (e) {
+          debugPrint('Zona pendiente sin conexión: $e');
+          _netFailed();
+          break;
+        }
+        _pendingAreas.removeAt(0);
+        await _saveMeta();
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+    } finally {
+      _cityBusy = false;
+    }
+    unawaited(_drainTiles());
+  }
+
+  /// Finds and saves the areas around [p] that are not known yet. Throws if
+  /// there is no connection, so the caller can try again later.
+  Future<void> _identifyAreas(LatLng p) async {
+    bool knownAt(AreaKind k) => allAreas
+        .any((c) => c.kind == k && c.shape.contains(p.latitude, p.longitude));
+    final missing = {
+      for (final k in AreaKind.values)
+        if (!knownAt(k)) k
+    };
+    if (missing.isEmpty) return;
+    final refs = await _osm.areasAt(p);
+    _netOk();
+    final known = {for (final c in allAreas) c.id};
+    var first = true;
+    for (final ref in refs) {
+      if (known.contains(ref.id) || !missing.contains(ref.kind)) continue;
+      // Nominatim allows one request per second.
+      if (!first) await Future<void>.delayed(const Duration(milliseconds: 1100));
+      first = false;
+      final area = await _osm.boundary(ref);
+      if (area == null || !area.shape.contains(p.latitude, p.longitude)) {
+        continue;
+      }
+      known.add(area.id);
+      // Counts everything explored inside, including earlier trips.
+      final counts =
+          await _countInBackground(cells.toList(), {area.id: area.geojson});
+      await _store.addCity(area, DateTime.now().millisecondsSinceEpoch);
+      cityCells[area.id] = counts[area.id] ?? 0;
+      (area.kind == AreaKind.ciudad ? cities : areas).add(area);
+      final at = position ?? lastKnown;
+      if (at != null) _updateCurrentCity(at);
+      if (area.kind == AreaKind.ciudad) {
+        _events.add(GameEvent(EventKind.city, city: area, xp: xpPerCity));
+        await _checkBadges(DateTime.now());
+      }
+      notifyListeners();
+    }
+  }
+
+  static List<LatLng> _decodePoints(String? json) {
+    if (json == null || json.isEmpty) return const [];
+    try {
+      return [
+        for (final e in jsonDecode(json) as List<dynamic>)
+          LatLng(((e as List<dynamic>)[0] as num).toDouble(),
+              (e[1] as num).toDouble())
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<int> _decodeInts(String? json) {
+    if (json == null || json.isEmpty) return const [];
+    try {
+      return [for (final e in jsonDecode(json) as List<dynamic>) e as int];
+    } catch (_) {
+      return const [];
     }
   }
 
@@ -704,6 +1077,9 @@ class AppState extends ChangeNotifier {
     lastKnown = null;
     currentCity = null;
     _cityMisses.clear();
+    _areaChecks.clear();
+    _netFails = 0;
+    _netRetryAt = DateTime.fromMillisecondsSinceEpoch(0);
     await _loadAll();
     notifyListeners();
   }

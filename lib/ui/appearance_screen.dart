@@ -125,7 +125,7 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
                       crossAxisAlignment: CrossAxisAlignment.baseline,
                       textBaseline: TextBaseline.alphabetic,
                       children: [
-                        Text('Tu niebla', style: BrText.display(32)),
+                        Text('Tu niebla', style: BrText.display(26)),
                         const Spacer(),
                         Text('${fog.name} · $hex', style: BrText.mono(12)),
                       ],

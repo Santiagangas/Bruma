@@ -44,7 +44,7 @@ class ProgressScreen extends StatelessWidget {
             Text(v,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: BrText.display(26, height: 1.05, color: color)),
+                style: BrText.display(22, height: 1.15, color: color)),
             const SizedBox(height: 2),
             FittedBox(
               fit: BoxFit.scaleDown,
@@ -59,7 +59,7 @@ class ProgressScreen extends StatelessWidget {
         padding: EdgeInsets.fromLTRB(20, top + 28, 20, 120),
         children: [
           Row(children: [
-            Text('Progreso', style: BrText.display(40)),
+            Text('Progreso', style: BrText.display(30)),
             const Spacer(),
             Material(
               color: Colors.transparent,
@@ -91,7 +91,7 @@ class ProgressScreen extends StatelessWidget {
             child: Row(children: [
               Column(children: [
                 Text('NIVEL', style: BrText.mono(10, tracking: .14)),
-                Text('$lvl', style: BrText.display(64)),
+                Text('$lvl', style: BrText.display(54)),
               ]),
               const SizedBox(width: 18),
               Expanded(
@@ -129,7 +129,7 @@ class ProgressScreen extends StatelessWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(main == null ? '—' : fmtPercent(s.cityPercent(main)),
-                          style: BrText.display(40, color: Br.green)),
+                          style: BrText.display(32, color: Br.green)),
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -152,7 +152,7 @@ class ProgressScreen extends StatelessWidget {
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
                       child: Text(fmtPercent(s.worldPercent),
-                          style: BrText.display(25, height: 1.25)),
+                          style: BrText.display(17, height: 1.6)),
                     ),
                     const SizedBox(height: 4),
                     Text('Queda mucha niebla.',
@@ -173,7 +173,7 @@ class ProgressScreen extends StatelessWidget {
                 Row(children: [
                   Expanded(child: cell(fmtDec(st.km2), 'km² descubiertos')),
                   const SizedBox(width: 1),
-                  Expanded(child: cell(fmtDec(dist, 1), '$unit recorridos')),
+                  Expanded(child: cell(fmtDec(dist, 1), unit)),
                   const SizedBox(width: 1),
                   Expanded(child: cell('${st.pois}', 'lugares', color: Br.gold)),
                 ]),

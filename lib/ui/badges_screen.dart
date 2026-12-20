@@ -48,7 +48,7 @@ class _BadgesScreenState extends State<BadgesScreen> {
           padding: EdgeInsets.fromLTRB(20, top + 28, 20, 0),
           sliver: SliverList.list(children: [
             Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text('Insignias', style: BrText.display(40)),
+              Text('Insignias', style: BrText.display(30)),
               const Spacer(),
               Text.rich(
                 TextSpan(children: [

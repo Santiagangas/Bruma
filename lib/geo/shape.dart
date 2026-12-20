@@ -21,22 +21,21 @@ class _Ring {
     return inside;
   }
 
-  /// Area in m², using a local flat projection (fine at city scale).
+  /// Area in m² on a spherical Earth, accurate from a block to a country.
   double area() {
-    var lat0 = 0.0;
-    for (final l in lats) {
-      lat0 += l;
-    }
-    lat0 /= lats.length;
-    const r = 6371000.0;
-    final kx = r * math.pi / 180 * math.cos(lat0 * math.pi / 180);
-    const ky = r * math.pi / 180;
+    const r = 6371008.8;
+    const d = math.pi / 180;
     var sum = 0.0;
     final len = lats.length;
     for (var i = 0, j = len - 1; i < len; j = i++) {
-      sum += (lons[j] * kx) * (lats[i] * ky) - (lons[i] * kx) * (lats[j] * ky);
+      var dl = lons[i] - lons[j];
+      if (dl > 180) dl -= 360; // edge crossing the antimeridian
+      if (dl < -180) dl += 360;
+      sum += dl *
+          d *
+          (2 + math.sin(lats[j] * d) + math.sin(lats[i] * d));
     }
-    return sum.abs() / 2;
+    return (sum * r * r / 2).abs();
   }
 }
 
@@ -62,7 +61,7 @@ class _Polygon {
   }
 }
 
-/// A city boundary read from GeoJSON (Polygon or MultiPolygon).
+/// An area boundary read from GeoJSON (Polygon or MultiPolygon).
 class GeoShape {
   GeoShape._(this._polygons, this.minLat, this.maxLat, this.minLon,
       this.maxLon);

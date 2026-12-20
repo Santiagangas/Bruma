@@ -14,9 +14,10 @@ class Store {
     final dir = await getDatabasesPath();
     _db = await openDatabase(
       p.join(dir, 'bruma.db'),
-      version: 2,
+      version: 3,
       onUpgrade: (db, from, to) async {
         if (from < 2) await _createPoints(db, fromCells: true);
+        if (from < 3) await _addAreaKinds(db);
       },
       onCreate: (db, version) async {
         await _createPoints(db, fromCells: false);
@@ -28,7 +29,8 @@ class Store {
         await db.execute(
             'CREATE TABLE poi_tiles (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL)');
         await db.execute('CREATE TABLE cities (id TEXT PRIMARY KEY, '
-            'name TEXT NOT NULL, geojson TEXT NOT NULL, ts INTEGER NOT NULL)');
+            'name TEXT NOT NULL, geojson TEXT NOT NULL, ts INTEGER NOT NULL, '
+            "kind TEXT NOT NULL DEFAULT 'ciudad', label TEXT)");
         await db.execute(
             'CREATE TABLE badges (id TEXT PRIMARY KEY, ts INTEGER NOT NULL)');
         await db.execute(
@@ -53,6 +55,13 @@ class Store {
       }
       await batch.commit(noResult: true);
     }
+  }
+
+  /// The cities table also holds localities, regions and countries.
+  static Future<void> _addAreaKinds(Database db) async {
+    await db.execute(
+        "ALTER TABLE cities ADD COLUMN kind TEXT NOT NULL DEFAULT 'ciudad'");
+    await db.execute('ALTER TABLE cities ADD COLUMN label TEXT');
   }
 
   Future<List<(double, double)>> loadPoints() async {
@@ -83,7 +92,12 @@ class Store {
         out.add(City(
             id: r['id'] as String,
             name: r['name'] as String,
-            geojson: r['geojson'] as String));
+            geojson: r['geojson'] as String,
+            kind: City.kindFromName(r['kind'] as String?),
+            // Municipalities always get the current label.
+            label: r['kind'] == AreaKind.ciudad.name
+                ? null
+                : r['label'] as String?));
       } catch (_) {
         // Skip a boundary that no longer parses rather than failing startup.
       }
@@ -158,7 +172,14 @@ class Store {
 
   Future<void> addCity(City city, int ts) => _db.insert(
       'cities',
-      {'id': city.id, 'name': city.name, 'geojson': city.geojson, 'ts': ts},
+      {
+        'id': city.id,
+        'name': city.name,
+        'geojson': city.geojson,
+        'ts': ts,
+        'kind': city.kind.name,
+        'label': city.label,
+      },
       conflictAlgorithm: ConflictAlgorithm.ignore);
 
   Future<void> addBadge(String id, int ts) => _db.insert(
@@ -250,6 +271,8 @@ class Store {
       // Counters keep the larger value; the last position is only filled in
       // when this phone has none yet.
       (data['meta'] as Map<String, dynamic>).forEach((k, v) {
+        // Pending lookups and the running session belong to this phone.
+        if (k.startsWith('pending_') || k == 'session_start') return;
         final mine = double.tryParse(current[k] ?? '');
         final theirs = double.tryParse('$v');
         final take = k.startsWith('note:')
