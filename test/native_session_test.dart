@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:bruma/app_state.dart';
 import 'package:bruma/data/store.dart';
+import 'package:bruma/game/stats.dart';
 import 'package:bruma/geo/cells.dart';
 import 'package:bruma/models.dart';
 import 'package:bruma/services/osm.dart';
@@ -24,6 +25,12 @@ class _MemStore extends Store {
   Future<List<int>> loadFills() async => const [];
   @override
   Future<Map<int, int>> loadSpecks() async => const {};
+  @override
+  Future<List<SessionRecord>> loadSessions() async => const [];
+  @override
+  Future<void> addSession(SessionRecord s) async {}
+  @override
+  Future<Map<String, int>> loadAreaDates() async => const {};
   @override
   Future<void> addFills(
       {required Iterable<int> cells,

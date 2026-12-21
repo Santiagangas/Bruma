@@ -100,13 +100,18 @@ class ProgressScreen extends StatelessWidget {
                   const SizedBox(height: 8),
                   BrBar(value: (xp - from) / (to - from)),
                   const SizedBox(height: 8),
-                  Row(children: [
-                    Text('${fmtInt(xp - from)} / ${fmtInt(to - from)} XP',
-                        style: BrText.mono(12, color: Br.textSoft)),
-                    const Spacer(),
-                    Text('${fmtInt(to - xp)} para el ${lvl + 1}',
-                        style: BrText.ui(12, color: Br.textMuted)),
-                  ]),
+                  // Wraps onto two lines when both don't fit side by side.
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 10,
+                    runSpacing: 2,
+                    children: [
+                      Text('${fmtInt(xp - from)} / ${fmtInt(to - from)} XP',
+                          style: BrText.mono(12, color: Br.textSoft)),
+                      Text('${fmtInt(to - xp)} para el ${lvl + 1}',
+                          style: BrText.ui(12, color: Br.textMuted)),
+                    ],
+                  ),
                 ]),
               ),
             ]),

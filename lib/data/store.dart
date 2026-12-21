@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import '../game/stats.dart';
 import '../geo/cells.dart';
 import '../models.dart';
 
@@ -14,17 +15,19 @@ class Store {
     final dir = await getDatabasesPath();
     _db = await openDatabase(
       p.join(dir, 'bruma.db'),
-      version: 5,
+      version: 6,
       onUpgrade: (db, from, to) async {
         if (from < 2) await _createPoints(db, fromCells: true);
         if (from < 3) await _addAreaKinds(db);
         if (from < 4) await _createFills(db);
         if (from < 5) await _createSpecks(db);
+        if (from < 6) await _createSessions(db);
       },
       onCreate: (db, version) async {
         await _createPoints(db, fromCells: false);
         await _createFills(db);
         await _createSpecks(db);
+        await _createSessions(db);
         await db.execute(
             'CREATE TABLE cells (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL)');
         await db.execute('CREATE TABLE pois (id TEXT PRIMARY KEY, '
@@ -71,6 +74,43 @@ class Store {
   static Future<void> _createSpecks(Database db) => db.execute(
       'CREATE TABLE IF NOT EXISTS specks (id INTEGER PRIMARY KEY, '
       'mask INTEGER NOT NULL)');
+
+  /// Every exploration session, saved when it ends (since version 6).
+  static Future<void> _createSessions(Database db) => db.execute(
+      'CREATE TABLE IF NOT EXISTS sessions (start INTEGER PRIMARY KEY, '
+      'finish INTEGER NOT NULL, meters REAL NOT NULL, cells INTEGER NOT NULL, '
+      'xp INTEGER NOT NULL)');
+
+  Future<List<SessionRecord>> loadSessions() async {
+    final rows = await _db.query('sessions', orderBy: 'start');
+    return [for (final r in rows) _session(r)];
+  }
+
+  static SessionRecord _session(Map<String, Object?> r) => SessionRecord(
+        start: DateTime.fromMillisecondsSinceEpoch(r['start'] as int),
+        end: DateTime.fromMillisecondsSinceEpoch(r['finish'] as int),
+        meters: (r['meters'] as num).toDouble(),
+        cells: r['cells'] as int,
+        xp: r['xp'] as int,
+      );
+
+  static Map<String, Object?> _sessionRow(SessionRecord s) => {
+        'start': s.start.millisecondsSinceEpoch,
+        'finish': s.end.millisecondsSinceEpoch,
+        'meters': s.meters,
+        'cells': s.cells,
+        'xp': s.xp,
+      };
+
+  Future<void> addSession(SessionRecord s) => _db.insert(
+      'sessions', _sessionRow(s),
+      conflictAlgorithm: ConflictAlgorithm.replace);
+
+  /// When each municipality, locality, region and country was first found.
+  Future<Map<String, int>> loadAreaDates() async {
+    final rows = await _db.rawQuery('SELECT id, ts FROM cities');
+    return {for (final r in rows) r['id'] as String: r['ts'] as int};
+  }
 
   /// The cities table also holds localities, regions and countries.
   static Future<void> _addAreaKinds(Database db) async {
@@ -263,6 +303,9 @@ class Store {
         for (final (lat, lon) in await loadPoints()) [lat, lon]
       ],
       'fills': await loadFills(),
+      'sessions': [
+        for (final r in await _db.query('sessions')) r
+      ],
       'specks': [
         for (final e in (await loadSpecks()).entries) [e.key, e.value]
       ],
@@ -315,6 +358,10 @@ class Store {
           final centre = Cells.center((c as List<dynamic>)[0] as int);
           addPoint(centre.latitude, centre.longitude);
         }
+      }
+      for (final r in (data['sessions'] as List<dynamic>?) ?? const []) {
+        batch.insert('sessions', Map<String, Object?>.from(r as Map),
+            conflictAlgorithm: ConflictAlgorithm.ignore);
       }
       for (final e in (data['specks'] as List<dynamic>?) ?? const []) {
         final pair = e as List<dynamic>;
@@ -385,6 +432,7 @@ class Store {
         'points',
         'fills',
         'specks',
+        'sessions',
         'pois',
         'poi_tiles',
         'cities',

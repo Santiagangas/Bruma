@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 
 import 'data/store.dart';
 import 'game/progress.dart';
+import 'game/stats.dart';
 import 'geo/cells.dart';
 import 'geo/fill.dart';
 import 'models.dart';
@@ -222,6 +223,21 @@ class AppState extends ChangeNotifier {
   /// Metres walked per day ("yyyy-mm-dd").
   final Map<String, double> dayMeters = {};
 
+  /// Seconds spent moving per day (recorded since [dayStatsSince]).
+  final Map<String, double> daySeconds = {};
+
+  /// Sessions started per day (recorded since [dayStatsSince]).
+  final Map<String, int> daySessions = {};
+
+  /// First day with time and sessions recorded per day.
+  DateTime? dayStatsSince;
+
+  /// Every finished session (recorded since [dayStatsSince]).
+  final List<SessionRecord> sessionLog = [];
+
+  /// When each area (municipality, locality…) was first found, in ms.
+  final Map<String, int> areaAdded = {};
+
   /// Your notes about discovered places, by place id.
   final Map<String, String> notes = {};
 
@@ -358,12 +374,22 @@ class AppState extends ChangeNotifier {
         if (saved != null) {
           // Ended from the notification while the app was closed.
           sessions++;
-          await _saveMeta(extra: const {'session_start': ''});
+          await _saveMeta(extra: {
+            'session_start': '',
+            ..._countSession(DateTime.fromMillisecondsSinceEpoch(saved)),
+          });
         }
       }
     } catch (e) {
       debugPrint('No se pudo consultar el servicio de exploración: $e');
     }
+  }
+
+  /// Adds a session to the day it started on; returns the value to save.
+  Map<String, String> _countSession(DateTime start) {
+    final k = dayKey(start);
+    daySessions[k] = (daySessions[k] ?? 0) + 1;
+    return {'ses:$k': '${daySessions[k]}'};
   }
 
   /// The last reading saved before the app was closed.
@@ -393,6 +419,10 @@ class AppState extends ChangeNotifier {
     unlocked.clear();
     days.clear();
     dayMeters.clear();
+    daySeconds.clear();
+    daySessions.clear();
+    sessionLog.clear();
+    areaAdded.clear();
     notes.clear();
 
     final cellList = await _store.loadCells();
@@ -425,10 +455,24 @@ class AppState extends ChangeNotifier {
     meta.forEach((k, v) {
       if (k.startsWith('dist:')) {
         dayMeters[k.substring(5)] = double.tryParse(v) ?? 0;
+      } else if (k.startsWith('walk:')) {
+        daySeconds[k.substring(5)] = double.tryParse(v) ?? 0;
+      } else if (k.startsWith('ses:')) {
+        daySessions[k.substring(4)] = int.tryParse(v) ?? 0;
       } else if (k.startsWith('note:') && v.isNotEmpty) {
         notes[k.substring(5)] = v;
       }
     });
+    final since = int.tryParse(meta['day_stats_since'] ?? '');
+    dayStatsSince = since == null ? null : DateTime.fromMillisecondsSinceEpoch(since);
+    if (dayStatsSince == null) {
+      dayStatsSince = DateTime.now();
+      await _store.saveProgress(newCells: const [], ts: 0, day: '', meta: {
+        'day_stats_since': '${dayStatsSince!.millisecondsSinceEpoch}',
+      });
+    }
+    sessionLog.addAll(await _store.loadSessions());
+    areaAdded.addAll(await _store.loadAreaDates());
     _pendingAreas
       ..clear()
       ..addAll(_decodePoints(meta['pending_areas']));
@@ -585,6 +629,9 @@ class AppState extends ChangeNotifier {
   int get xp => xpBreakdown.total;
 
   int get level => levelFor(xp);
+
+  /// Area of one cell, in m², at your latitude.
+  double get cellAreaM2 => _cellArea;
 
   double get _cellArea => Cells.cellAreaM2((position ?? lastKnown)?.latitude ?? 0);
 
@@ -782,10 +829,24 @@ class AppState extends ChangeNotifier {
       await _nativeSub?.cancel();
       _nativeSub = null;
     }
+    final started = sessionStart;
     sessionStart = null;
     moving = false;
     sessions++;
-    await _saveMeta(extra: const {'session_start': ''});
+    final extra = <String, String>{'session_start': ''};
+    if (started != null) {
+      final record = SessionRecord(
+        start: started,
+        end: DateTime.now(),
+        meters: sessionMeters,
+        cells: sessionCells,
+        xp: math.max(0, xp - sessionXpStart),
+      );
+      sessionLog.add(record);
+      await _store.addSession(record);
+      extra.addAll(_countSession(started));
+    }
+    await _saveMeta(extra: extra);
     await _checkBadges(DateTime.now());
     notifyListeners();
   }
@@ -918,7 +979,10 @@ class AppState extends ChangeNotifier {
         sessionMeters += d;
         final day = dayKey(now);
         dayMeters[day] = (dayMeters[day] ?? 0) + d;
-        if (d > 1) walkSeconds += dt;
+        if (d > 1) {
+          walkSeconds += dt;
+          daySeconds[day] = (daySeconds[day] ?? 0) + dt;
+        }
       } else {
         reveal(here);
       }
@@ -992,6 +1056,8 @@ class AppState extends ChangeNotifier {
         'walk_s': walkSeconds.toStringAsFixed(0),
         if (dayMeters[today] != null)
           'dist:$today': dayMeters[today]!.toStringAsFixed(1),
+        if (daySeconds[today] != null)
+          'walk:$today': daySeconds[today]!.toStringAsFixed(0),
         if (lastKnown != null) 'last_lat': '${lastKnown!.latitude}',
         if (lastKnown != null) 'last_lon': '${lastKnown!.longitude}',
         if (_lastFix != null)
@@ -1217,7 +1283,9 @@ class AppState extends ChangeNotifier {
       // Counts everything explored inside, including earlier trips.
       final counts =
           await _countInBackground(cells.toList(), {area.id: area.geojson});
-      await _store.addCity(area, DateTime.now().millisecondsSinceEpoch);
+      final added = DateTime.now().millisecondsSinceEpoch;
+      await _store.addCity(area, added);
+      areaAdded[area.id] = added;
       cityCells[area.id] = counts[area.id] ?? 0;
       (area.kind == AreaKind.ciudad ? cities : areas).add(area);
       final at = position ?? lastKnown;

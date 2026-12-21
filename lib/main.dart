@@ -3,6 +3,7 @@ import 'dart:collection';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'app_state.dart';
 import 'settings.dart';
@@ -42,6 +43,9 @@ class BrumaApp extends StatelessWidget {
     return MaterialApp(
       title: 'Bruma',
       debugShowCheckedModeBanner: false,
+      locale: const Locale('es'),
+      supportedLocales: const [Locale('es')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: buildTheme(),
       home: ListenableBuilder(
         listenable: Listenable.merge([state, settings]),
