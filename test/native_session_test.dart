@@ -21,6 +21,20 @@ class _MemStore extends Store {
   @override
   Future<List<(double, double)>> loadPoints() async => const [];
   @override
+  Future<List<int>> loadFills() async => const [];
+  @override
+  Future<Map<int, int>> loadSpecks() async => const {};
+  @override
+  Future<void> addFills(
+      {required Iterable<int> cells,
+      required Iterable<int> fills,
+      Map<int, int> specks = const {},
+      required int ts,
+      Map<String, String> meta = const {}}) async {
+    savedCells.addAll(cells);
+    this.meta.addAll(meta);
+  }
+  @override
   Future<List<Poi>> loadPois() async => const [];
   @override
   Future<List<int>> loadPoiTiles() async => const [];
@@ -36,6 +50,8 @@ class _MemStore extends Store {
   Future<void> saveProgress({
     required Iterable<int> newCells,
     Iterable<(double, double)> newPoints = const [],
+    Iterable<int> newFills = const [],
+    Map<int, int> newSpecks = const {},
     required int ts,
     required String day,
     required Map<String, String> meta,
@@ -64,7 +80,9 @@ class _Offline extends OsmClient {
 /// Stand-in for the Android service: collects readings in a buffer.
 class _FakeTracker extends NativeTracker {
   bool running = false;
-  bool? live;
+
+  /// The phone had stopped the recording; the next status starts it again.
+  bool wasStopped = false;
   final buffer = StringBuffer();
   final _events = StreamController<String>.broadcast();
 
@@ -77,18 +95,18 @@ class _FakeTracker extends NativeTracker {
   @override
   Stream<String> get events => _events.stream;
   @override
-  Future<void> start({required bool live}) async {
+  Future<void> start() async {
     running = true;
-    this.live = live;
   }
 
   @override
   Future<void> stop() async => running = false;
   @override
-  Future<void> setLive(bool live) async => this.live = live;
-  @override
-  Future<({bool running, DateTime? since})> status() async =>
-      (running: running, since: null);
+  Future<({bool running, DateTime? since, bool restarted})> status() async {
+    final r = wasStopped;
+    wasStopped = false;
+    return (running: running, since: null, restarted: r);
+  }
   @override
   Future<String> take() async {
     final s = buffer.toString();
@@ -128,12 +146,30 @@ void main() {
     expect(_cleared(s, 0) && _cleared(s, 1000) && _cleared(s, 2000), isTrue);
     expect(s.distanceM, closeTo(2000, 20));
     expect(store.savedCells, isNotEmpty);
+  });
 
-    // Back on screen: readings live again.
-    s.setForeground(false);
-    expect(tracker.live, isFalse);
-    s.setForeground(true);
-    expect(tracker.live, isTrue);
+  test('a gap while the phone had closed Bruma is filled in', () async {
+    final store = _MemStore();
+    final tracker = _FakeTracker()..running = true;
+    store.meta['session_start'] = '${_t0.millisecondsSinceEpoch}';
+    _walk(tracker, 0, 300);
+    final first = AppState(store: store, osm: _Offline(), tracker: tracker);
+    await first.init();
+    expect(_cleared(first, 300), isTrue);
+
+    // The phone closed everything; nothing was recorded from 300 to 650 m
+    // (over 4 minutes), then the watchdog brought the service back.
+    _walk(tracker, 650, 300);
+    tracker.wasStopped = true;
+    final s = AppState(store: store, osm: _Offline(), tracker: tracker);
+    var noticed = 0;
+    s.recordingStopped.addListener(() => noticed++);
+    await s.init();
+
+    expect(noticed, 1);
+    for (final m in [350.0, 450.0, 550.0, 650.0, 950.0]) {
+      expect(_cleared(s, m), isTrue, reason: 'a $m m');
+    }
   });
 
   test('batches arriving while the app runs are processed', () async {

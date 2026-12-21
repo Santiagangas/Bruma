@@ -20,6 +20,9 @@ class Settings extends ChangeNotifier {
   bool notices = true;
   int? lastExport;
 
+  /// "Mantener Bruma activa" was already shown when starting a session.
+  bool keepAliveShown = false;
+
   /// Badges already shown in the Insignias tab (for the "new" dot).
   Set<String> seenBadges = {};
 
@@ -37,6 +40,7 @@ class Settings extends ChangeNotifier {
       background = p.getBool('background') ?? true;
       notices = p.getBool('notices') ?? true;
       lastExport = p.getInt('last_export');
+      keepAliveShown = p.getBool('keep_alive_shown') ?? false;
       seenBadges = (p.getStringList('seen_badges') ?? const []).toSet();
     } catch (e) {
       debugPrint('No se pudieron leer los ajustes: $e');
@@ -81,6 +85,11 @@ class Settings extends ChangeNotifier {
   void setNotices(bool v) {
     notices = v;
     _save((p) => p.setBool('notices', v));
+  }
+
+  void markKeepAliveShown() {
+    keepAliveShown = true;
+    _save((p) => p.setBool('keep_alive_shown', true));
   }
 
   void markExported() {

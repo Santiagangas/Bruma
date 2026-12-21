@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart';
 import 'data/store.dart';
 import 'game/progress.dart';
 import 'geo/cells.dart';
+import 'geo/fill.dart';
 import 'models.dart';
 import 'services/osm.dart';
 import 'services/tracker.dart';
@@ -20,6 +21,10 @@ const worldLandKm2 = 148940000.0;
 /// Gaps between two fixes up to this long are filled with a straight line:
 /// enough for a bus losing GPS for a minute on a mountain road.
 const maxGapMeters = 1500.0;
+
+/// After a longer pause (the phone stopped the app, or no GPS indoors)
+/// the gap is still filled when the two points are this close.
+const maxPauseGapMeters = 500.0;
 
 /// Faster than this (162 km/h) a gap is treated as a GPS jump or a flight
 /// and is not filled.
@@ -78,6 +83,15 @@ class FogPoint {
       : x = Cells.lonToX(lon),
         y = Cells.latToY(lat),
         r = Cells.revealRadius / Cells.cellSizeMeters(lat);
+
+  FogPoint.raw(this.x, this.y, this.r, {this.born});
+
+  /// Clears a whole cell enclosed by explored ground (see [Filler]).
+  FogPoint.fill(int key, {this.born})
+      : x = Cells.xOf(key) + .5,
+        y = Cells.yOf(key) + .5,
+        r = Filler.fillRadius;
+
   final double x;
   final double y;
   final double r;
@@ -134,6 +148,12 @@ Future<Map<String, int>> _countInBackground(
         List<int> cells, Map<String, String> geo) =>
     Isolate.run(() => _countCellsPerCity(cells, geo));
 
+/// A top-level function, so the isolate gets only these lists.
+Future<({List<int> cells, List<int> fills, Map<int, int> specks})>
+    _backfillInBackground(List<int> cells, List<(double, double)> points,
+            List<int> fills, Map<int, int> specks) =>
+        Isolate.run(() => backfill(cells, points, fills, specks));
+
 class AppState extends ChangeNotifier {
   AppState({Store? store, OsmClient? osm, NativeTracker? tracker})
       : _store = store ?? Store(),
@@ -145,6 +165,9 @@ class AppState extends ChangeNotifier {
 
   /// The native recording service (Android); null elsewhere.
   final NativeTracker? _native;
+
+  /// The native recording service (Android), for its settings screen.
+  NativeTracker? get nativeTracker => _native;
 
   /// The current session is recorded by [_native] rather than the Flutter
   /// location stream.
@@ -160,6 +183,19 @@ class AppState extends ChangeNotifier {
   /// Fog-clearing points, grouped by bucket for fast drawing.
   final Map<int, List<FogPoint>> fogBuckets = {};
   final Set<int> _pointCells = {};
+
+  /// Cells cleared because they were enclosed by explored ground.
+  final Set<int> _fillCells = {};
+
+  /// Slivers of fog cleared between circles: fine squares by cell, as bit
+  /// masks (see [Specks]).
+  final Map<int, int> _specks = {};
+
+  /// Every fog circle by cell, to know whether a cell is fully clear.
+  final CoverIndex _cover = CoverIndex();
+
+  /// Bumped when badges are unlocked, for the navigation bar dot.
+  final ValueNotifier<int> badgesVersion = ValueNotifier(0);
 
   /// Bumped whenever cells change, so the fog repaints.
   final ValueNotifier<int> cellsVersion = ValueNotifier(0);
@@ -208,6 +244,10 @@ class AppState extends ChangeNotifier {
   double sessionMeters = 0;
   int sessionCells = 0;
   int sessionXpStart = 0;
+
+  /// Bumped when the phone had stopped the recording during a session (it
+  /// has been started again); the map then offers "Mantener Bruma activa".
+  final ValueNotifier<int> recordingStopped = ValueNotifier(0);
 
   /// XP gained by the latest fix (for the "+4 XP" bubble); bumps each time.
   final ValueNotifier<(int, int)> gain = ValueNotifier((0, 0));
@@ -283,6 +323,8 @@ class AppState extends ChangeNotifier {
     await _restoreSession();
     ready = true;
     notifyListeners();
+    // Older progress gets the 40 m radius and closed blocks once.
+    unawaited(_backfill(onlyOnce: true));
     // Anything left pending from a trip without signal.
     unawaited(_drainPending());
   }
@@ -305,8 +347,11 @@ class AppState extends ChangeNotifier {
         sessionMeters = 0;
         sessionCells = 0;
         sessionXpStart = xp;
+        // Picks up the path where it was left, so a gap while the phone
+        // had stopped the app is filled in.
+        _lastFix = await _savedLastFix();
         _listenNative();
-        await native.setLive(_foreground);
+        if (st.restarted) recordingStopped.value++;
         await _pullNative();
       } else {
         await _pullNative();
@@ -321,11 +366,25 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// The last reading saved before the app was closed.
+  Future<Fix?> _savedLastFix() async {
+    final meta = await _store.loadMeta();
+    final lat = double.tryParse(meta['last_lat'] ?? '');
+    final lon = double.tryParse(meta['last_lon'] ?? '');
+    final t = int.tryParse(meta['last_t'] ?? '');
+    if (lat == null || lon == null || t == null) return null;
+    return Fix(lat, lon,
+        accuracy: 10, time: DateTime.fromMillisecondsSinceEpoch(t));
+  }
+
   Future<void> _loadAll() async {
     cells.clear();
     buckets.clear();
     fogBuckets.clear();
     _pointCells.clear();
+    _fillCells.clear();
+    _specks.clear();
+    _cover.clear();
     pois.clear();
     _poiTiles.clear();
     cities.clear();
@@ -341,6 +400,10 @@ class AppState extends ChangeNotifier {
     for (final (lat, lon) in await _store.loadPoints()) {
       _addPoint(lat, lon);
     }
+    for (final k in await _store.loadFills()) {
+      _addFill(k);
+    }
+    (await _store.loadSpecks()).forEach(_addSpecks);
     for (final p in await _store.loadPois()) {
       pois[p.id] = p;
     }
@@ -390,8 +453,112 @@ class AppState extends ChangeNotifier {
   bool _addPoint(double lat, double lon, {DateTime? born}) {
     final key = Cells.keyAt(lat, lon);
     if (!_pointCells.add(key)) return false;
-    (fogBuckets[Cells.bucketOf(key)] ??= []).add(FogPoint(lat, lon, born: born));
+    final p = FogPoint(lat, lon, born: born);
+    (fogBuckets[Cells.bucketOf(key)] ??= []).add(p);
+    _cover.add(p.x, p.y, p.r);
     return true;
+  }
+
+  /// Clears a whole cell. Returns true if it was not cleared yet.
+  bool _addFill(int key, {DateTime? born}) {
+    if (!_fillCells.add(key)) return false;
+    final p = FogPoint.fill(key, born: born);
+    (fogBuckets[Cells.bucketOf(key)] ??= []).add(p);
+    _cover.add(p.x, p.y, p.r);
+    return true;
+  }
+
+  /// Clears the fine squares of [mask] in [cell]. Returns the squares that
+  /// were not cleared yet.
+  int _addSpecks(int cell, int mask, {DateTime? born}) {
+    final had = _specks[cell] ?? 0;
+    final added = mask & ~had;
+    if (added == 0) return 0;
+    _specks[cell] = had | added;
+    final list = fogBuckets[Cells.bucketOf(cell)] ??= [];
+    for (final (x, y) in Specks.centres(cell, added)) {
+      final p = FogPoint.raw(x, y, Specks.radius, born: born);
+      list.add(p);
+      _cover.add(p.x, p.y, p.r);
+    }
+    return added;
+  }
+
+  /// After [fresh] cells and [freshPoints] were explored: closes the small
+  /// pockets of fog they enclose and the slivers left between circles.
+  /// Cells that end up clear are added to [fresh]. Returns what to save.
+  (List<int>, Map<int, int>) _closeGaps(
+      Set<int> fresh, List<(double, double)> freshPoints, DateTime now) {
+    final fills = <int>[];
+    if (fresh.isNotEmpty) {
+      final pocket = Filler.pockets(cells, fresh);
+      _addToMemory(pocket);
+      fresh.addAll(pocket);
+      for (final k in pocket) {
+        if (_addFill(k, born: now)) fills.add(k);
+      }
+    }
+    // Slivers can only appear next to the new circles.
+    final around = Filler.withNeighbours(fresh);
+    for (final (lat, lon) in freshPoints) {
+      around.addAll(Cells.around(LatLng(lat, lon),
+          Cells.revealRadius + Cells.cellSizeMeters(lat)));
+    }
+    final specks = <int, int>{};
+    Specks.find(_cover, around).forEach((cell, mask) {
+      final added = _addSpecks(cell, mask, born: now);
+      if (added != 0) specks[cell] = _specks[cell]!;
+      if (!cells.contains(cell) &&
+          _cover.coversPoint(Cells.xOf(cell) + .5, Cells.yOf(cell) + .5)) {
+        _addToMemory([cell]);
+        fresh.add(cell);
+      }
+    });
+    return (fills, specks);
+  }
+
+  /// Applies the 40 m radius and the closing of blocks to progress saved
+  /// before them. With [onlyOnce] it runs only the first time.
+  Future<void> _backfill({bool onlyOnce = false}) async {
+    try {
+      if (onlyOnce && (await _store.loadMeta())['fill_v2'] == '1') return;
+      final cellList = cells.toList();
+      final points = await _store.loadPoints();
+      final fills = _fillCells.toList();
+      final r = await _backfillInBackground(
+          cellList, points, fills, Map.of(_specks));
+      await (_chain = _chain.then((_) async {
+        final fresh = r.cells.where((k) => !cells.contains(k)).toList();
+        _addToMemory(fresh);
+        for (final k in r.fills) {
+          _addFill(k);
+        }
+        final specks = <int, int>{};
+        r.specks.forEach((cell, mask) {
+          if (_addSpecks(cell, mask) != 0) specks[cell] = _specks[cell]!;
+        });
+        for (final c in allAreas) {
+          for (final k in fresh) {
+            if (c.shape.containsCell(k)) {
+              cityCells[c.id] = (cityCells[c.id] ?? 0) + 1;
+            }
+          }
+        }
+        await _store.addFills(
+            cells: fresh,
+            fills: r.fills,
+            specks: specks,
+            ts: DateTime.now().millisecondsSinceEpoch,
+            meta: const {'fill_v2': '1'});
+        if (fresh.isNotEmpty || r.fills.isNotEmpty || specks.isNotEmpty) {
+          await _checkBadges(DateTime.now(), silent: true);
+          cellsVersion.value++;
+          notifyListeners();
+        }
+      }));
+    } catch (e) {
+      debugPrint('No se pudo actualizar el progreso anterior: $e');
+    }
   }
 
   void _addToMemory(Iterable<int> keys) {
@@ -554,9 +721,12 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
-  /// Starts an exploration session. With [background] the phone keeps
-  /// exploring with the screen off and after closing the app (shows a fixed
-  /// notification); otherwise only while the app is open.
+  /// Starts an exploration session. On Android it is always recorded by the
+  /// native service (with its fixed notification), so it keeps going with
+  /// the screen off or another app on top: a plain location stream is cut
+  /// off by Android as soon as the app leaves the screen. [background]
+  /// decides whether it also goes on after the app is closed from the
+  /// recent apps list.
   Future<String?> startTracking({bool background = true}) async {
     if (tracking) return null;
     final error = await _ensurePermission();
@@ -567,18 +737,18 @@ class AppState extends ChangeNotifier {
     sessionXpStart = xp;
     _lastFix = null;
     final native = _native;
-    if (background && native != null) {
+    if (native != null) {
       await _saveMeta(extra: {
         'session_start': '${sessionStart!.millisecondsSinceEpoch}',
       });
       _nativeSession = true;
       _listenNative();
-      await native.start(live: _foreground);
+      await native.start();
     } else {
       _nativeSession = false;
       final settings = AndroidSettings(
         accuracy: LocationAccuracy.best,
-        // Every 5 s or 10 m is plenty: each point clears 30 m and the gaps
+        // Every 5 s or 10 m is plenty: each point clears 40 m and the gaps
         // between points are filled, and it lets the GPS rest more.
         distanceFilter: 10,
         intervalDuration: const Duration(seconds: 5),
@@ -636,10 +806,23 @@ class AppState extends ChangeNotifier {
     if (native == null) return Future.value();
     return _chain = _chain.then((_) async {
       final fixes = Fix.parseAll(await native.take());
-      for (var i = 0; i < fixes.length; i++) {
-        // A long backlog (the app was closed) updates the screen once.
-        await processFix(fixes[i], notify: i == fixes.length - 1);
+      if (fixes.isEmpty) return;
+      final levelBefore = level;
+      final xpBefore = xp;
+      for (var i = 0; i < fixes.length - 1; i++) {
+        // A long backlog (the app was closed or another app was on top) is
+        // processed without updating the screen or checking badges for
+        // every reading: only once, with the last one.
+        await processFix(fixes[i], notify: false, quiet: true);
       }
+      await processFix(fixes.last, quiet: true);
+      await _checkBadges(DateTime.now());
+      if (level > levelBefore) {
+        _events.add(GameEvent(EventKind.level, level: level));
+      }
+      final gained = xp - xpBefore;
+      if (gained > 0 && _foreground) gain.value = (gain.value.$1 + 1, gained);
+      notifyListeners();
     }).catchError((Object e) {
       debugPrint('Error procesando el recorrido: $e');
     });
@@ -650,9 +833,20 @@ class AppState extends ChangeNotifier {
   void setForeground(bool value) {
     if (_foreground == value) return;
     _foreground = value;
-    if (_nativeSession) {
-      unawaited(_native?.setLive(value));
-      if (value) unawaited(_pullNative());
+    if (_nativeSession && value) {
+      unawaited(_checkRecording());
+      unawaited(_pullNative());
+    }
+  }
+
+  /// Back in the app during a session: makes sure the recording is still
+  /// going (the phone may have stopped it) and starts it again if not.
+  Future<void> _checkRecording() async {
+    try {
+      final st = await _native!.status();
+      if (st.restarted) recordingStopped.value++;
+    } catch (e) {
+      debugPrint('No se pudo consultar el servicio de exploración: $e');
     }
   }
 
@@ -673,7 +867,10 @@ class AppState extends ChangeNotifier {
 
   /// Processes one GPS reading: clears fog, updates counters and saves.
   /// Readings must arrive in time order.
-  Future<void> processFix(Fix p, {bool notify = true}) async {
+  ///
+  /// With [quiet] (the middle of a backlog) badges and level-ups are left
+  /// for the caller to check once at the end.
+  Future<void> processFix(Fix p, {bool notify = true, bool quiet = false}) async {
     final here = LatLng(p.lat, p.lon);
     position = here;
     accuracy = p.accuracy;
@@ -707,7 +904,10 @@ class AppState extends ChangeNotifier {
       // Fill the gap between fixes, unless it looks like a GPS jump or a
       // flight: walking, cycling, car and bus all stay well below the limit.
       final plausible = dt == 0 ? d < 50 : measured < maxGapSpeed;
-      if (d < maxGapMeters && dt < 300 && plausible) {
+      // A long pause is filled too when the two points are close: the
+      // phone stopped the app for a while and you walked on.
+      final recent = dt < 300 || (d < maxPauseGapMeters && dt < 3 * 3600);
+      if (d < maxGapMeters && recent && plausible) {
         final steps = (d / 10).ceil().clamp(1, (maxGapMeters / 10).ceil());
         for (var i = 1; i <= steps; i++) {
           final t = i / steps;
@@ -733,8 +933,13 @@ class AppState extends ChangeNotifier {
 
     _updateCurrentCity(here);
 
+    var fills = const <int>[];
+    var specks = const <int, int>{};
     if (fresh.isNotEmpty || freshPoints.isNotEmpty) {
       _addToMemory(fresh);
+      (fills, specks) = _closeGaps(fresh, freshPoints, now);
+    }
+    if (fresh.isNotEmpty || freshPoints.isNotEmpty) {
       final day = dayKey(now);
       if (fresh.isNotEmpty) days[day] = (days[day] ?? 0) + fresh.length;
       sessionCells += fresh.length;
@@ -750,6 +955,8 @@ class AppState extends ChangeNotifier {
       await _store.saveProgress(
         newCells: fresh,
         newPoints: freshPoints,
+        newFills: fills,
+        newSpecks: specks,
         ts: now.millisecondsSinceEpoch,
         day: day,
         meta: _metaValues(),
@@ -764,6 +971,7 @@ class AppState extends ChangeNotifier {
     _queuePoiTiles(here);
     unawaited(_maybeLookupCity(here));
     unawaited(_drainPending());
+    if (quiet) return;
     await _checkBadges(now);
     final levelAfter = level;
     if (levelAfter > levelBefore) {
@@ -786,6 +994,8 @@ class AppState extends ChangeNotifier {
           'dist:$today': dayMeters[today]!.toStringAsFixed(1),
         if (lastKnown != null) 'last_lat': '${lastKnown!.latitude}',
         if (lastKnown != null) 'last_lon': '${lastKnown!.longitude}',
+        if (_lastFix != null)
+          'last_t': '${_lastFix!.time.millisecondsSinceEpoch}',
         'pending_areas': jsonEncode(
             [for (final q in _pendingAreas) [q.latitude, q.longitude]]),
         'pending_tiles': jsonEncode(_pendingTiles),
@@ -869,7 +1079,7 @@ class AppState extends ChangeNotifier {
     var shown = 0;
     for (final poi in fresh) {
       if (poi.discovered != null) continue;
-      // Explored cells are within 30 m of your path, so look that much less
+      // Explored cells are within 40 m of your path, so look that much less
       // far to match the live rule (path within the discovery radius).
       final r = math.max(10.0, poi.discoverRadius - Cells.revealRadius);
       if (!Cells.around(poi.point, r).any(cells.contains)) continue;
@@ -1050,6 +1260,7 @@ class AppState extends ChangeNotifier {
       if (unlocked.containsKey(b.id) || !b.test(s)) continue;
       unlocked[b.id] = now.millisecondsSinceEpoch;
       await _store.addBadge(b.id, now.millisecondsSinceEpoch);
+      badgesVersion.value++;
       if (!silent) _events.add(GameEvent(EventKind.badge, badge: b, xp: xpPerBadge));
     }
   }
@@ -1063,7 +1274,9 @@ class AppState extends ChangeNotifier {
     await _store.importAll(data);
     await _loadAll();
     await _checkBadges(DateTime.now());
+    badgesVersion.value++;
     notifyListeners();
+    unawaited(_backfill());
   }
 
   Future<void> wipe() async {
@@ -1081,6 +1294,7 @@ class AppState extends ChangeNotifier {
     _netFails = 0;
     _netRetryAt = DateTime.fromMillisecondsSinceEpoch(0);
     await _loadAll();
+    badgesVersion.value++;
     notifyListeners();
   }
 }

@@ -14,6 +14,7 @@ import '../game/progress.dart';
 import '../settings.dart';
 import 'appearance_screen.dart';
 import 'format.dart';
+import 'keep_alive_screen.dart';
 import 'icons.dart';
 import 'permissions_screen.dart';
 import 'theme.dart';
@@ -333,13 +334,25 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
         // Exploration settings.
         const MonoLabel('Exploración'),
         const SizedBox(height: 10),
-        _row(
-          onTap: () => settings.setBackground(!settings.background),
-          child: Row(children: [
-            Expanded(child: _titled('Seguimiento en segundo plano', 'Solo durante una sesión iniciada por ti')),
-            BrSwitch(value: settings.background, onChanged: settings.setBackground),
-          ]),
-        ),
+        if (s.nativeTracker case final native?)
+          _row(
+            onTap: () => Navigator.of(context)
+                .push(KeepAliveScreen.route(native, settings)),
+            child: Row(children: [
+              Expanded(
+                  child: _titled('Mantener Bruma activa',
+                      'Que el teléfono no la cierre mientras exploras')),
+              const BrIcon(BrIcons.chevron, size: 18, color: Br.textMuted, stroke: 2),
+            ]),
+          )
+        else
+          _row(
+            onTap: () => settings.setBackground(!settings.background),
+            child: Row(children: [
+              Expanded(child: _titled('Seguimiento en segundo plano', 'Solo durante una sesión iniciada por ti')),
+              BrSwitch(value: settings.background, onChanged: settings.setBackground),
+            ]),
+          ),
         _row(
           onTap: () async {
             await Navigator.of(context).push(PermissionsScreen.route(settings, fromProfile: true));

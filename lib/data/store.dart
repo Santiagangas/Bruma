@@ -14,13 +14,17 @@ class Store {
     final dir = await getDatabasesPath();
     _db = await openDatabase(
       p.join(dir, 'bruma.db'),
-      version: 3,
+      version: 5,
       onUpgrade: (db, from, to) async {
         if (from < 2) await _createPoints(db, fromCells: true);
         if (from < 3) await _addAreaKinds(db);
+        if (from < 4) await _createFills(db);
+        if (from < 5) await _createSpecks(db);
       },
       onCreate: (db, version) async {
         await _createPoints(db, fromCells: false);
+        await _createFills(db);
+        await _createSpecks(db);
         await db.execute(
             'CREATE TABLE cells (id INTEGER PRIMARY KEY, ts INTEGER NOT NULL)');
         await db.execute('CREATE TABLE pois (id TEXT PRIMARY KEY, '
@@ -57,6 +61,17 @@ class Store {
     }
   }
 
+  /// Cells cleared because they were enclosed by ground you walked (see
+  /// Filler): each clears a circle covering the whole cell.
+  static Future<void> _createFills(Database db) =>
+      db.execute('CREATE TABLE IF NOT EXISTS fills (id INTEGER PRIMARY KEY)');
+
+  /// Slivers of fog cleared between circles: per cell, a bit mask of the
+  /// fine squares cleared (see Specks).
+  static Future<void> _createSpecks(Database db) => db.execute(
+      'CREATE TABLE IF NOT EXISTS specks (id INTEGER PRIMARY KEY, '
+      'mask INTEGER NOT NULL)');
+
   /// The cities table also holds localities, regions and countries.
   static Future<void> _addAreaKinds(Database db) async {
     await db.execute(
@@ -67,6 +82,42 @@ class Store {
   Future<List<(double, double)>> loadPoints() async {
     final rows = await _db.rawQuery('SELECT lat, lon FROM points');
     return [for (final r in rows) (r['lat'] as double, r['lon'] as double)];
+  }
+
+  Future<Map<int, int>> loadSpecks() async {
+    final rows = await _db.rawQuery('SELECT id, mask FROM specks');
+    return {for (final r in rows) r['id'] as int: r['mask'] as int};
+  }
+
+  Future<List<int>> loadFills() async {
+    final rows = await _db.rawQuery('SELECT id FROM fills');
+    return [for (final r in rows) r['id'] as int];
+  }
+
+  /// Adds explored cells and fills without counting them for any day (used
+  /// when updating old progress to new rules).
+  Future<void> addFills(
+      {required Iterable<int> cells,
+      required Iterable<int> fills,
+      Map<int, int> specks = const {},
+      required int ts,
+      Map<String, String> meta = const {}}) async {
+    await _db.transaction((txn) async {
+      final batch = txn.batch();
+      for (final c in cells) {
+        batch.rawInsert(
+            'INSERT OR IGNORE INTO cells (id, ts) VALUES (?, ?)', [c, ts]);
+      }
+      for (final f in fills) {
+        batch.rawInsert('INSERT OR IGNORE INTO fills (id) VALUES (?)', [f]);
+      }
+      _putSpecks(batch, specks);
+      meta.forEach((k, v) {
+        batch.insert('meta', {'key': k, 'value': v},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      });
+      await batch.commit(noResult: true);
+    });
   }
 
   Future<List<int>> loadCells() async {
@@ -124,6 +175,8 @@ class Store {
   Future<void> saveProgress({
     required Iterable<int> newCells,
     Iterable<(double, double)> newPoints = const [],
+    Iterable<int> newFills = const [],
+    Map<int, int> newSpecks = const {},
     required int ts,
     required String day,
     required Map<String, String> meta,
@@ -145,11 +198,24 @@ class Store {
       for (final (lat, lon) in newPoints) {
         batch.insert('points', {'lat': lat, 'lon': lon});
       }
+      for (final f in newFills) {
+        batch.rawInsert('INSERT OR IGNORE INTO fills (id) VALUES (?)', [f]);
+      }
+      _putSpecks(batch, newSpecks);
       meta.forEach((k, v) {
         batch.insert('meta', {'key': k, 'value': v},
             conflictAlgorithm: ConflictAlgorithm.replace);
       });
       await batch.commit(noResult: true);
+    });
+  }
+
+  /// [specks] hold each cell's complete mask (what was there plus the new
+  /// squares), so a plain replace keeps everything.
+  static void _putSpecks(Batch batch, Map<int, int> specks) {
+    specks.forEach((cell, mask) {
+      batch.insert('specks', {'id': cell, 'mask': mask},
+          conflictAlgorithm: ConflictAlgorithm.replace);
     });
   }
 
@@ -196,6 +262,10 @@ class Store {
       'points': [
         for (final (lat, lon) in await loadPoints()) [lat, lon]
       ],
+      'fills': await loadFills(),
+      'specks': [
+        for (final e in (await loadSpecks()).entries) [e.key, e.value]
+      ],
       'exported': DateTime.now().toIso8601String(),
       'cells': [
         for (final r in cells) [r['id'], r['ts']]
@@ -214,6 +284,7 @@ class Store {
       throw const FormatException('No es un respaldo de Bruma');
     }
     final current = await loadMeta();
+    final mySpecks = await loadSpecks();
     final pointCells = {
       for (final (lat, lon) in await loadPoints()) Cells.keyAt(lat, lon)
     };
@@ -244,6 +315,16 @@ class Store {
           final centre = Cells.center((c as List<dynamic>)[0] as int);
           addPoint(centre.latitude, centre.longitude);
         }
+      }
+      for (final e in (data['specks'] as List<dynamic>?) ?? const []) {
+        final pair = e as List<dynamic>;
+        final cell = pair[0] as int;
+        batch.insert(
+            'specks', {'id': cell, 'mask': (mySpecks[cell] ?? 0) | (pair[1] as int)},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      for (final f in (data['fills'] as List<dynamic>?) ?? const []) {
+        batch.rawInsert('INSERT OR IGNORE INTO fills (id) VALUES (?)', [f]);
       }
       for (final pj in data['pois'] as List<dynamic>) {
         final poi = Poi.fromJson(pj as Map<String, dynamic>);
@@ -302,6 +383,8 @@ class Store {
       for (final t in [
         'cells',
         'points',
+        'fills',
+        'specks',
         'pois',
         'poi_tiles',
         'cities',

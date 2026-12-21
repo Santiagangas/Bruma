@@ -270,7 +270,7 @@ class _Page2 extends StatelessWidget {
           top: 0,
           height: 540 * k,
           child: Semantics(
-            label: 'Un círculo de 30 metros despejado en la niebla deja ver calles y cuadras',
+            label: 'Un círculo de 40 metros despejado en la niebla deja ver calles y cuadras',
             child: CustomPaint(painter: _RevealArt()),
           ),
         ),
@@ -280,7 +280,7 @@ class _Page2 extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(color: Br.bg, borderRadius: BorderRadius.circular(8)),
-            child: Text('30 m', style: BrText.mono(12, color: Br.text)),
+            child: Text('40 m', style: BrText.mono(12, color: Br.text)),
           ),
         ),
         Positioned(
@@ -315,7 +315,7 @@ class _Page2 extends StatelessWidget {
           child: _Bottom(
             step: '02 / 03',
             title: 'Cada paso revela un nuevo territorio.',
-            body: 'Al moverte despejas un círculo perfecto de 30 metros. Calle a calle, tu mapa se vuelve real.',
+            body: 'Al moverte despejas un círculo perfecto de 40 metros. Calle a calle, tu mapa se vuelve real.',
             index: 1,
             onNext: onNext,
           ),

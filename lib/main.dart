@@ -192,8 +192,10 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final settings = widget.settings;
     PlaceScreen.style = settings.mapStyle;
+    // Each tab listens to the state on its own; the shell only needs the
+    // badges (for the dot), so a GPS reading does not rebuild every tab.
     return ListenableBuilder(
-      listenable: Listenable.merge([s, settings]),
+      listenable: Listenable.merge([s.badgesVersion, settings]),
       builder: (context, _) {
         final unseen = !settings.seenBadges.containsAll(s.unlocked.keys);
         if (_tab == 3 && unseen) {

@@ -41,6 +41,20 @@ String fmtPercent(double p) {
   return '${fmtDec(p, digits.clamp(2, 20))} %';
 }
 
+/// Percentage with a fixed number of decimals, never rounded away: every
+/// explored cell moves the last digits, even for the whole world.
+String fmtPercentExact(double p, int digits) {
+  if (p <= 0) return '${fmtDec(0, digits)} %';
+  return '${fmtDec(p, digits)} %';
+}
+
+/// Decimals shown for each scale: the bigger the area, the more decimals
+/// (world 9, country 8, region 6, the rest 4).
+const worldDecimals = 9;
+const countryDecimals = 8;
+const regionDecimals = 6;
+const localDecimals = 4;
+
 /// Short percentage for compact labels: "4,8 %".
 String fmtPercent1(double p) => '${fmtDec(p, 1)} %';
 

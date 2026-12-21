@@ -10,7 +10,7 @@ import '../geo/cells.dart';
 import '../settings.dart';
 import 'theme.dart';
 
-/// Covers the map in opaque fog and opens a 30 m circle around every place
+/// Covers the map in opaque fog and opens a 40 m circle around every place
 /// you have passed through. The edge of each opening has a 1.5 px green
 /// border and the fog casts a soft shadow onto the map, as in the design.
 class FogLayer extends StatefulWidget {

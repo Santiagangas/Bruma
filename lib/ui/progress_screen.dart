@@ -128,7 +128,7 @@ class ProgressScreen extends StatelessWidget {
                     FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
-                      child: Text(main == null ? '—' : fmtPercent(s.cityPercent(main)),
+                      child: Text(main == null ? '—' : fmtPercentExact(s.cityPercent(main), localDecimals),
                           style: BrText.display(32, color: Br.green)),
                     ),
                     const SizedBox(height: 4),
@@ -151,7 +151,7 @@ class ProgressScreen extends StatelessWidget {
                     FittedBox(
                       fit: BoxFit.scaleDown,
                       alignment: Alignment.centerLeft,
-                      child: Text(fmtPercent(s.worldPercent),
+                      child: Text(fmtPercentExact(s.worldPercent, worldDecimals),
                           style: BrText.display(17, height: 1.6)),
                     ),
                     const SizedBox(height: 4),
@@ -221,7 +221,7 @@ class ProgressScreen extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             style: BrText.ui(15, weight: FontWeight.w700)),
                       ),
-                      Text(fmtPercent(s.cityPercent(c)), style: BrText.display(20)),
+                      Text(fmtPercentExact(s.cityPercent(c), localDecimals), style: BrText.display(20)),
                     ],
                   ),
                   const SizedBox(height: 6),

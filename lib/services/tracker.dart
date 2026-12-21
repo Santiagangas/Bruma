@@ -17,28 +17,65 @@ class NativeTracker {
   Stream<String> get events =>
       _events.receiveBroadcastStream().map((e) => '$e');
 
-  /// Starts (or continues) the session. [live] delivers readings at once,
-  /// for when the map is on screen.
-  Future<void> start({required bool live}) =>
-      _methods.invokeMethod('start', {'live': live});
+  /// Starts (or continues) the session. It goes on with the screen off,
+  /// with another app on top and after the app is closed, until stopped.
+  Future<void> start() => _methods.invokeMethod('start');
 
   Future<void> stop() => _methods.invokeMethod('stop');
 
-  Future<void> setLive(bool live) =>
-      _methods.invokeMethod('live', {'live': live});
-
-  /// Whether a session is going on, and since when.
-  Future<({bool running, DateTime? since})> status() async {
+  /// Whether a session is going on, since when, and whether the phone had
+  /// stopped the recording (it was started again just now).
+  Future<({bool running, DateTime? since, bool restarted})> status() async {
     final m = await _methods.invokeMapMethod<String, Object?>('status') ?? {};
     final at = (m['startedAt'] as num?)?.toInt() ?? 0;
     return (
       running: m['running'] == true,
       since: at > 0 ? DateTime.fromMillisecondsSinceEpoch(at) : null,
+      restarted: m['restarted'] == true,
     );
   }
+
+  /// What keeps the session alive on this phone.
+  Future<KeepAliveStatus> keepAlive() async {
+    final m =
+        await _methods.invokeMapMethod<String, Object?>('keepAlive') ?? {};
+    return KeepAliveStatus(
+      battery: m['battery'] == true,
+      background: m['background'] == true,
+      notifications: m['notifications'] == true,
+      brand: '${m['brand'] ?? ''}',
+    );
+  }
+
+  /// Opens a phone setting: "battery", "autostart", "notifications" or
+  /// "app". Returns false if the phone has no such screen.
+  Future<bool> openSetting(String which) async =>
+      await _methods.invokeMethod<bool>('openSetting', {'which': which}) ??
+      false;
 
   /// Takes every waiting reading as CSV lines
   /// (lat,lon,accuracy,timeMillis,speed,heading).
   Future<String> take() async =>
       await _methods.invokeMethod<String>('take') ?? '';
+}
+
+class KeepAliveStatus {
+  const KeepAliveStatus({
+    required this.battery,
+    required this.background,
+    required this.notifications,
+    required this.brand,
+  });
+
+  /// Left out of battery optimization.
+  final bool battery;
+
+  /// Location allowed all the time.
+  final bool background;
+  final bool notifications;
+
+  /// Phone maker, lower case ("tecno", "xiaomi"…).
+  final String brand;
+
+  bool get allSet => battery && background && notifications;
 }

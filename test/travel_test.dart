@@ -14,6 +14,8 @@ class _MemStore extends Store {
   Future<void> saveProgress({
     required Iterable<int> newCells,
     Iterable<(double, double)> newPoints = const [],
+    Iterable<int> newFills = const [],
+    Map<int, int> newSpecks = const {},
     required int ts,
     required String day,
     required Map<String, String> meta,
@@ -181,4 +183,40 @@ void main() {
     expect(osm.tileCalls, greaterThan(0));
     expect(s.pois['node/1']?.discovered, isNotNull);
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  /// Walks around a square block of [side] metres (street centre lines),
+  /// one fix every 10 m, and returns whether its centre ended up explored.
+  Future<bool> walkBlock(double side) async {
+    final s = _newState(_FakeOsm()..online = false);
+    const lat0 = 5.0, lon0 = -75.0;
+    final dLat = side / _metersPerDegree;
+    final dLon = dLat; // close enough at 5° N for this test
+    final corners = [
+      (lat0, lon0), (lat0 + dLat, lon0), (lat0 + dLat, lon0 + dLon),
+      (lat0, lon0 + dLon), (lat0, lon0),
+    ];
+    var t = 0;
+    for (var i = 0; i < corners.length - 1; i++) {
+      final (aLat, aLon) = corners[i];
+      final (bLat, bLon) = corners[i + 1];
+      final steps = (side / 10).round();
+      for (var j = 0; j < steps; j++) {
+        final f = j / steps;
+        await s.processFix(Fix(aLat + (bLat - aLat) * f, aLon + (bLon - aLon) * f,
+            accuracy: 8, time: _t0.add(Duration(seconds: t += 7)), speed: 1.4));
+      }
+    }
+    await s.processFix(Fix(lat0, lon0,
+        accuracy: 8, time: _t0.add(Duration(seconds: t + 7)), speed: 1.4));
+    return s.cells
+        .contains(Cells.keyAt(lat0 + dLat / 2, lon0 + dLon / 2));
+  }
+
+  test('walking around a 130 m block clears its middle', () async {
+    expect(await walkBlock(130), isTrue);
+  });
+
+  test('walking around a 300 m park leaves its middle in fog', () async {
+    expect(await walkBlock(300), isFalse);
+  });
 }

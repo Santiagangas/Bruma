@@ -8,10 +8,12 @@ import 'package:latlong2/latlong.dart' show Distance, LatLng, LengthUnit;
 
 import '../app_state.dart';
 import '../game/progress.dart';
+import '../geo/cells.dart';
 import '../models.dart';
 import '../settings.dart';
 import 'appearance_screen.dart';
 import 'fog_layer.dart';
+import 'keep_alive_screen.dart';
 import 'format.dart';
 import 'icons.dart';
 import 'moments.dart';
@@ -99,12 +101,14 @@ class _MapScreenState extends State<MapScreen> {
     super.initState();
     s.addListener(_onState);
     s.focus.addListener(_onFocus);
+    s.recordingStopped.addListener(_onRecordingStopped);
   }
 
   @override
   void dispose() {
     s.removeListener(_onState);
     s.focus.removeListener(_onFocus);
+    s.recordingStopped.removeListener(_onRecordingStopped);
     _clock?.cancel();
     super.dispose();
   }
@@ -145,9 +149,38 @@ class _MapScreenState extends State<MapScreen> {
     if (!mounted) return;
     if (error != null) {
       await Navigator.of(context).push(GpsErrorScreen.route(error));
-    } else {
-      setState(() => _follow = true);
+      return;
     }
+    setState(() => _follow = true);
+    // The first time, if the phone may close Bruma, show how to stop it.
+    final native = s.nativeTracker;
+    if (native == null || widget.settings.keepAliveShown) return;
+    try {
+      final status = await native.keepAlive();
+      if (status.allSet || !mounted) return;
+      widget.settings.markKeepAliveShown();
+      await Navigator.of(context)
+          .push(KeepAliveScreen.route(native, widget.settings));
+    } catch (_) {}
+  }
+
+  /// The phone had closed Bruma during the session (it is recording again).
+  void _onRecordingStopped() {
+    final native = s.nativeTracker;
+    if (!mounted || native == null) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        duration: const Duration(seconds: 8),
+        content: const Text(
+            'El teléfono había cerrado Bruma. Ya sigue grabando; configúralo para que no pase.'),
+        action: SnackBarAction(
+          label: 'Configurar',
+          textColor: Br.green,
+          onPressed: () => Navigator.of(context)
+              .push(KeepAliveScreen.route(native, widget.settings)),
+        ),
+      ));
   }
 
   Future<void> _stop() async {
@@ -405,6 +438,14 @@ class _Scope {
   final double? pct;
   final double km2;
   final double totalKm2;
+
+  /// Decimals of the percentage: world 9, country 8, region 6, others 4.
+  int get decimals => switch (key) {
+        'mundo' => worldDecimals,
+        'pais' => countryDecimals,
+        'region' => regionDecimals,
+        _ => localDecimals,
+      };
 }
 
 /// "Localidad Chapinero" -> "Chapinero", "Bogotá ciudad" -> "Bogotá",
@@ -511,7 +552,7 @@ class _ScaleSliderState extends State<ScaleSlider> {
     final world = sc.key == 'mundo';
     final accent = world ? Br.gold : Br.green;
     final pct = sc.pct;
-    final pctText = pct == null ? '—' : fmtPercent(pct);
+    final pctText = pct == null ? '—' : fmtPercentExact(pct, sc.decimals);
     final detail = pct == null
         ? 'sin datos todavía'
         : '$pctText explorado, ${fmtDec(sc.km2)} de ${_fmtArea(sc.totalKm2)}';
@@ -570,7 +611,8 @@ class _ScaleSliderState extends State<ScaleSlider> {
                           duration: const Duration(milliseconds: 700),
                           curve: Br.curve,
                           builder: (_, v, _) =>
-                              Text(fmtPercent(v), style: BrText.display(19)),
+                              Text(fmtPercentExact(v, sc.decimals),
+                                  style: BrText.display(19)),
                         ),
                 ),
               ],
@@ -1070,7 +1112,7 @@ class _EmptyCard extends StatelessWidget {
             Text('Tu mapa está en blanco.',
                 style: BrText.display(24, height: 1.1)),
             const SizedBox(height: 10),
-            Text('Empieza a explorar: cada 30 m de recorrido aparecen las calles.',
+            Text('Empieza a explorar: cada 40 m de recorrido aparecen las calles.',
                 style: BrText.ui(13, color: Br.textMuted, height: 1.45)),
             const SizedBox(height: 10),
             PrimaryButton('Iniciar exploración',
@@ -1151,7 +1193,7 @@ class _PlacesLayer extends StatelessWidget {
   }
 }
 
-/// You on the map: dot, 30 m dashed radius, direction of travel, GPS halo.
+/// You on the map: dot, 40 m dashed radius, direction of travel, GPS halo.
 class _UserLayer extends StatefulWidget {
   const _UserLayer({required this.state});
   final AppState state;
@@ -1197,7 +1239,7 @@ class _UserLayerState extends State<_UserLayer> {
     if (p == null) return const SizedBox.shrink();
     final camera = MapCamera.of(context);
     final mpp = metersPerPixel(p.latitude, camera.zoom);
-    final reveal = (30 / mpp).clamp(10.0, 400.0);
+    final reveal = (Cells.revealRadius / mpp).clamp(10.0, 400.0);
     final imprecise = (s.accuracy ?? 0) > 30;
     final halo = imprecise ? (s.accuracy! / mpp).clamp(38.0, 400.0) : 0.0;
     final box = math.max(reveal, halo) * 2 + 90;
