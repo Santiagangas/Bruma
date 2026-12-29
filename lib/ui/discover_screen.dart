@@ -1,10 +1,13 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:latlong2/latlong.dart' show Distance, LengthUnit;
+import 'package:latlong2/latlong.dart' show Distance;
 
 import '../app_state.dart';
+import '../geo/cells.dart';
 import '../models.dart';
+import 'browse.dart';
+import 'finds_screen.dart';
 import 'format.dart';
 import 'icons.dart';
 import 'place_screen.dart';
@@ -45,16 +48,18 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
     // Nearest hidden places.
     const dist = Distance();
-    final hidden = <(Poi, double, double)>[];
+    final hidden = <(Poi, double)>[];
     if (me != null) {
       for (final p in all) {
         if (p.discovered != null) continue;
         if (_filter != null && p.category != _filter) continue;
-        hidden.add((p, dist.as(LengthUnit.Meter, me, p.point), dist.bearing(me, p.point)));
+        hidden.add((p, quickDistance(me, p.point)));
       }
       hidden.sort((a, b) => a.$2.compareTo(b.$2));
     }
-    final near = hidden.take(3).toList();
+    final near = [
+      for (final (p, d) in hidden.take(3)) (p, d, dist.bearing(me!, p.point))
+    ];
     final shown = _filter == null ? found : found.where((p) => p.category == _filter).toList();
 
     final counts = <String, int>{};
@@ -159,18 +164,26 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                   const SizedBox(height: 10),
                 ],
                 const SizedBox(height: 12),
-                _Header('Tus hallazgos', 'Más recientes'),
+                _Header('Tus hallazgos', shown.length > 3 ? 'Los últimos' : 'Más recientes'),
                 const SizedBox(height: 10),
                 if (shown.isEmpty)
                   Text('Todavía no has encontrado lugares de este tipo.',
                       style: BrText.ui(13, color: Br.textMuted)),
-                for (final p in shown) ...[
+                // Only the latest here; the rest have their own screen.
+                for (final p in shown.take(3)) ...[
                   _FoundRow(
                     poi: p,
                     onTap: () => Navigator.of(context).push(PlaceScreen.route(s, p)),
                   ),
                   const SizedBox(height: 10),
                 ],
+                if (shown.length > 3)
+                  SeeAllCard(
+                    title: 'Ver los ${shown.length} hallazgos',
+                    note: 'Busca o agrupa por municipio, tipo o fecha',
+                    onTap: () => Navigator.of(context)
+                        .push(FindsScreen.route(s, category: _filter)),
+                  ),
               ],
             ]),
           ),

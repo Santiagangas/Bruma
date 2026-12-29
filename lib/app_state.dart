@@ -200,29 +200,36 @@ class AppState extends ChangeNotifier {
 
   /// The same circles thinned out for drawing from far away: per level, at
   /// most one in each square of 2^level cells.
-  static const _coarseLevels = [2, 4, 6, 8];
+  static const _coarseLevels = [1, 2, 4, 6, 8];
   final List<Set<int>> _coarseTaken = [for (final _ in _coarseLevels) {}];
-  final List<List<FogPoint>> _coarseFog = [for (final _ in _coarseLevels) []];
+  final List<Map<int, List<FogPoint>>> _coarseFog = [
+    for (final _ in _coarseLevels) {}
+  ];
 
-  /// Circles to draw when a pixel is [cellsPerPixel] cells wide, or null to
-  /// draw them all from [fogBuckets].
-  List<FogPoint>? coarseFog(double cellsPerPixel) {
+  /// Circles to draw when a pixel is [cellsPerPixel] cells wide, grouped in
+  /// squares of 2^shift cells (see [fogGroup]).
+  ({int shift, Map<int, List<FogPoint>> groups}) fogFor(double cellsPerPixel) {
     for (var i = _coarseLevels.length - 1; i >= 0; i--) {
-      if (1 << _coarseLevels[i] <= cellsPerPixel) return _coarseFog[i];
+      final level = _coarseLevels[i];
+      if (1 << level <= cellsPerPixel) {
+        return (shift: Cells.bucketShift + level, groups: _coarseFog[i]);
+      }
     }
-    return null;
+    return (shift: Cells.bucketShift, groups: fogBuckets);
   }
+
+  /// Key of a group of [fogFor]; the same as [Cells.bucketKey].
+  static int fogGroup(int gx, int gy) => Cells.bucketKey(gx, gy);
 
   void _putFog(int bucket, FogPoint p) {
     (fogBuckets[bucket] ??= []).add(p);
+    final x = p.x.floor(), y = p.y.floor();
     for (var i = 0; i < _coarseLevels.length; i++) {
       final level = _coarseLevels[i];
       // Taken in a finer level: also taken in the coarser ones.
-      if (!_coarseTaken[i]
-          .add(Cells.key(p.x.floor() >> level, p.y.floor() >> level))) {
-        return;
-      }
-      _coarseFog[i].add(p);
+      if (!_coarseTaken[i].add(Cells.key(x >> level, y >> level))) return;
+      final shift = Cells.bucketShift + level;
+      (_coarseFog[i][fogGroup(x >> shift, y >> shift)] ??= []).add(p);
     }
   }
 

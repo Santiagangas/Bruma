@@ -4,7 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart' show Distance, LatLng, LengthUnit;
+import 'package:latlong2/latlong.dart' show LatLng;
 
 import '../app_state.dart';
 import '../game/progress.dart';
@@ -43,7 +43,8 @@ const _topoSoft = <double>[
 ];
 
 /// The map tiles for a style.
-TileLayer styledTiles(MapStyle style, {ErrorTileCallBack? onError}) {
+TileLayer styledTiles(MapStyle style,
+    {ErrorTileCallBack? onError, TileProvider? provider}) {
   final topo = style == MapStyle.topo;
   final matrix = switch (style) {
     MapStyle.claro => _atlasLight,
@@ -55,11 +56,42 @@ TileLayer styledTiles(MapStyle style, {ErrorTileCallBack? onError}) {
         ? 'https://tile.opentopomap.org/{z}/{x}/{y}.png'
         : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     userAgentPackageName: 'com.santimartz.bruma',
+    tileProvider: provider,
     maxNativeZoom: topo ? 17 : 19,
     errorTileCallback: onError,
-    tileBuilder: (context, tile, _) =>
-        ColorFiltered(colorFilter: ColorFilter.matrix(matrix), child: tile),
+    tileBuilder: (context, _, tile) =>
+        CustomPaint(painter: _TilePainter(tile, matrix)),
   );
+}
+
+/// Draws a tile with the style's colours applied to the image itself. A
+/// ColorFiltered widget would cost one off-screen layer per tile and frame.
+class _TilePainter extends CustomPainter {
+  _TilePainter(this.tile, this.matrix) : super(repaint: tile.animation);
+  final TileImage tile;
+  final List<double> matrix;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Read here: the image arrives after the widget is built.
+    final image = tile.imageInfo?.image;
+    final opacity = tile.opacity;
+    if (image == null || opacity <= 0) return;
+    // While a tile fades in, only its alpha changes.
+    final colors = opacity >= 1 ? matrix : List.of(matrix);
+    if (opacity < 1) colors[18] = opacity;
+    canvas.drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        Offset.zero & size,
+        Paint()
+          ..isAntiAlias = false // no seams between tiles
+          ..filterQuality = FilterQuality.medium
+          ..colorFilter = ColorFilter.matrix(colors));
+  }
+
+  @override
+  bool shouldRepaint(_TilePainter old) => true;
 }
 
 Color mapBackground(MapStyle s) =>
@@ -221,7 +253,10 @@ class _MapScreenState extends State<MapScreen> {
       listenable: widget.settings,
       builder: (context, _) => Stack(
         children: [
-          FlutterMap(
+          // Apart from the panels on top, so moving the map does not repaint
+          // them.
+          RepaintBoundary(
+              child: FlutterMap(
             mapController: _map,
             options: MapOptions(
               initialCenter: start,
@@ -251,7 +286,7 @@ class _MapScreenState extends State<MapScreen> {
                 builder: (context, _) => _UserLayer(state: s),
               ),
             ],
-          ),
+          )),
 
           // HUD.
           Positioned(
@@ -365,8 +400,7 @@ class _MapScreenState extends State<MapScreen> {
                     switchOutCurve: Br.curve,
                     transitionBuilder: (child, a) => FadeTransition(
                       opacity: a,
-                      child: SizeTransition(
-                          sizeFactor: a, alignment: Alignment.bottomCenter, child: child),
+                      child: _Unfold(size: a, child: child),
                     ),
                     child: s.tracking
                         ? _SessionCard(
@@ -893,6 +927,40 @@ class _OfflineBanner extends StatelessWidget {
 
 // ------------------------------------------------------------- session cards
 
+/// Grows its child from the bottom. Like SizeTransition, but without cutting
+/// the card's shadow into a rectangle: at rest nothing is clipped, and while
+/// it moves only the top edge is.
+class _Unfold extends AnimatedWidget {
+  const _Unfold({required Animation<double> size, required this.child})
+      : super(listenable: size);
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final a = listenable as Animation<double>;
+    return ClipRect(
+      clipBehavior: a.isCompleted ? Clip.none : Clip.hardEdge,
+      clipper: const _TopEdge(),
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        heightFactor: a.value.clamp(0.0, 1.0),
+        child: child,
+      ),
+    );
+  }
+}
+
+class _TopEdge extends CustomClipper<Rect> {
+  const _TopEdge();
+
+  @override
+  Rect getClip(Size size) =>
+      Rect.fromLTRB(-60, 0, size.width + 60, size.height + 60);
+
+  @override
+  bool shouldReclip(_TopEdge old) => false;
+}
+
 BoxDecoration get _cardBox => BoxDecoration(
       color: Br.bg,
       borderRadius: BorderRadius.circular(24),
@@ -1124,57 +1192,72 @@ class _EmptyCard extends StatelessWidget {
 
 // ------------------------------------------------------------------ layers
 
-class _PlacesLayer extends StatelessWidget {
+class _PlacesLayer extends StatefulWidget {
   const _PlacesLayer({required this.pois, required this.me, required this.onTap});
   final Iterable<Poi> pois;
   final LatLng? me;
   final void Function(Poi) onTap;
 
   @override
+  State<_PlacesLayer> createState() => _PlacesLayerState();
+}
+
+class _PlacesLayerState extends State<_PlacesLayer> {
+  /// The markers of [_area], a bit larger than the screen. While the map
+  /// moves inside it the same widget is returned, so nothing is rebuilt.
+  Widget? _layer;
+  LatLngBounds? _area;
+
+  /// Markers already built, by place and look.
+  Map<(String, String), Marker> _built = {};
+
+  @override
+  void didUpdateWidget(_PlacesLayer old) {
+    super.didUpdateWidget(old);
+    _layer = null; // places or your position changed
+  }
+
+  @override
   Widget build(BuildContext context) {
     final camera = MapCamera.of(context);
     if (camera.zoom < 13) return const SizedBox.shrink();
-    final bounds = camera.visibleBounds;
-    const dist = Distance();
+    final seen = camera.visibleBounds;
+    final layer = _layer, area = _area;
+    if (layer != null &&
+        area != null &&
+        area.containsBounds(seen) &&
+        area.north - area.south < 5 * (seen.north - seen.south)) {
+      return layer;
+    }
+    final dLat = (seen.north - seen.south) / 2;
+    final dLon = (seen.east - seen.west) / 2;
+    final wide = LatLngBounds(
+        LatLng(math.max(seen.south - dLat, -90), math.max(seen.west - dLon, -180)),
+        LatLng(math.min(seen.north + dLat, 90), math.min(seen.east + dLon, 180)));
+    _area = wide;
+    return _layer = MarkerLayer(markers: _markers(wide));
+  }
+
+  List<Marker> _markers(LatLngBounds area) {
+    final me = widget.me;
     final markers = <Marker>[];
     final labels = <Marker>[];
-    for (final p in pois) {
-      if (!bounds.contains(p.point)) continue;
-      if (p.discovered != null) {
-        markers.add(Marker(
-          point: p.point,
-          width: 44,
-          height: 44,
-          child: Semantics(
-            button: true,
-            label: '${p.name}, descubierto',
-            child: GestureDetector(
-                onTap: () => onTap(p), child: Center(child: FoundMarker(p.info.icon))),
-          ),
-        ));
-        continue;
-      }
-      final d = me == null ? null : dist.as(LengthUnit.Meter, me!, p.point);
+    final built = <(String, String), Marker>{};
+    for (final p in widget.pois) {
+      if (!area.contains(p.point)) continue;
+      final found = p.discovered != null;
+      final d = me == null || found ? null : quickDistance(me, p.point);
       final near = d != null && d < 150;
       final far = d != null && d > 1500;
-      markers.add(Marker(
-        point: p.point,
-        width: near ? 72 : 44,
-        height: near ? 72 : 44,
-        child: Semantics(
-          button: true,
-          label: near
-              ? 'Lugar misterioso cercano, a ${d.round()} metros'
+      final look = found
+          ? 'found'
+          : near
+              ? 'near ${d.round()}'
               : far
-                  ? 'Lugar misterioso lejano'
-                  : 'Lugar misterioso',
-          excludeSemantics: true,
-          child: GestureDetector(
-            onTap: () => onTap(p),
-            child: Center(child: MysteryMarker(near: near, far: far)),
-          ),
-        ),
-      ));
+                  ? 'far'
+                  : 'mid';
+      final key = (p.id, look);
+      markers.add(built[key] = _built[key] ?? _marker(p, found, near, far, d));
       if (near) {
         labels.add(Marker(
           point: p.point,
@@ -1189,7 +1272,39 @@ class _PlacesLayer extends StatelessWidget {
         ));
       }
     }
-    return MarkerLayer(markers: [...labels, ...markers]);
+    _built = built;
+    return [...labels, ...markers];
+  }
+
+  Marker _marker(Poi p, bool found, bool near, bool far, double? d) {
+    final size = near ? 72.0 : 44.0;
+    return Marker(
+      key: ValueKey(p.id),
+      point: p.point,
+      width: size,
+      height: size,
+      // Drawn once and then only moved.
+      child: RepaintBoundary(
+        child: Semantics(
+          button: true,
+          label: found
+              ? '${p.name}, descubierto'
+              : near
+                  ? 'Lugar misterioso cercano, a ${d!.round()} metros'
+                  : far
+                      ? 'Lugar misterioso lejano'
+                      : 'Lugar misterioso',
+          excludeSemantics: !found,
+          child: GestureDetector(
+            onTap: () => widget.onTap(p),
+            child: Center(
+                child: found
+                    ? FoundMarker(p.info.icon)
+                    : MysteryMarker(near: near, far: far)),
+          ),
+        ),
+      ),
+    );
   }
 }
 

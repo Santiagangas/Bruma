@@ -219,7 +219,11 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
               _stats
                   ? StatsScreen(
                       state: s, settings: settings, onBack: () => setState(() => _stats = false))
-                  : ProgressScreen(state: s, settings: settings, onOpenStats: _openStats),
+                  : ProgressScreen(
+                      state: s,
+                      settings: settings,
+                      onOpenStats: _openStats,
+                      onShowMap: () => _openTab(0)),
               BadgesScreen(state: s),
               ProfileScreen(state: s, settings: settings, onOpenBadges: () => _openTab(3)),
             ],

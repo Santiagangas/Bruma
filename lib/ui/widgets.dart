@@ -138,6 +138,40 @@ class OutlineButton extends StatelessWidget {
   }
 }
 
+/// White button in Google's own style, for what comes from Google Maps.
+class GoogleMapsButton extends StatelessWidget {
+  const GoogleMapsButton(this.label, {super.key, required this.onPressed});
+
+  final String label;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => _ButtonBase(
+        onPressed: onPressed,
+        height: 56,
+        radius: 28,
+        background: Colors.white,
+        expand: true,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Image.asset('assets/icons/google_maps.png',
+              height: 28, filterQuality: FilterQuality.medium),
+          const SizedBox(width: 12),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(label,
+                  style: const TextStyle(
+                      fontFamily: 'GoogleSans',
+                      fontSize: 16,
+                      fontWeight: FontWeight.w500,
+                      color: Color(0xFF1F1F1F))),
+            ),
+          ),
+        ]),
+      );
+}
+
 /// Text-only button (green, or salmon for destructive actions).
 class TextAction extends StatelessWidget {
   const TextAction(this.label,
@@ -733,7 +767,9 @@ class MysteryMarker extends StatelessWidget {
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: Br.bg,
+        // Faded through its colours: an Opacity widget would need a layer
+        // of its own for every marker.
+        color: Br.bg.withValues(alpha: far ? .8 : 1),
         shape: BoxShape.circle,
         boxShadow: far
             ? null
@@ -746,18 +782,18 @@ class MysteryMarker extends StatelessWidget {
       ),
       child: CustomPaint(
         painter: _DashedRing(
-          color: far ? Br.goldDim : Br.gold,
+          color: far ? Br.goldDim.withValues(alpha: .8) : Br.gold,
           width: near ? 2 : 1.5,
           dashed: !near,
         ),
         child: Center(
           child: Text('?',
               style: BrText.display(near ? 28 : far ? 19 : 23,
-                  color: Br.gold, height: 1)),
+                  color: Br.gold.withValues(alpha: far ? .8 : 1), height: 1)),
         ),
       ),
     );
-    if (!near) return Opacity(opacity: far ? 0.8 : 1, child: marker);
+    if (!near) return marker;
     return Container(
       width: 72,
       height: 72,

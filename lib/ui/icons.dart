@@ -37,6 +37,7 @@ abstract final class BrIcons {
       '<path d="M9 21c-1.7 0-3-1.6-3-3.6 0-2.4 1.3-3.4 3-3.4s3 1 3 3.4C12 19.4 10.7 21 9 21Z"/><path d="M15 12c-1.7 0-3-1.6-3-3.6C12 6 13.3 5 15 5s3 1 3 3.4C18 10.4 16.7 12 15 12Z"/>';
   static const back = '<path d="M19 12H5m5-5-5 5 5 5"/>';
   static const close = '<path d="M6 6l12 12M18 6 6 18"/>';
+  static const search = '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/>';
   static const chevron = '<path d="m9 6 6 6-6 6"/>';
   static const arrowUp = '<path d="M12 19V5m-6 6 6-6 6 6"/>';
   static const next = '<path d="M5 12h14m-5-5 5 5-5 5"/>';

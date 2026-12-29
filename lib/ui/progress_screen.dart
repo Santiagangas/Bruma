@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../game/progress.dart';
 import '../settings.dart';
+import 'browse.dart';
+import 'cities_screen.dart';
 import 'format.dart';
 import 'icons.dart';
 import 'theme.dart';
@@ -12,10 +14,17 @@ import 'widgets.dart';
 /// figures per city.
 class ProgressScreen extends StatelessWidget {
   const ProgressScreen(
-      {super.key, required this.state, required this.settings, required this.onOpenStats});
+      {super.key,
+      required this.state,
+      required this.settings,
+      required this.onOpenStats,
+      required this.onShowMap});
   final AppState state;
   final Settings settings;
   final VoidCallback onOpenStats;
+
+  /// Switches to the map tab (after asking it to focus somewhere).
+  final VoidCallback onShowMap;
 
   @override
   Widget build(BuildContext context) {
@@ -41,10 +50,14 @@ class ProgressScreen extends StatelessWidget {
           height: 72,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(v,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: BrText.display(22, height: 1.15, color: color)),
+            // Long figures shrink instead of being cut.
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(v,
+                  maxLines: 1,
+                  style: BrText.display(22, height: 1.15, color: color)),
+            ),
             const SizedBox(height: 2),
             FittedBox(
               fit: BoxFit.scaleDown,
@@ -178,7 +191,7 @@ class ProgressScreen extends StatelessWidget {
                 Row(children: [
                   Expanded(child: cell(fmtDec(st.km2), 'km² descubiertos')),
                   const SizedBox(width: 1),
-                  Expanded(child: cell(fmtDec(dist, 1), unit)),
+                  Expanded(child: cell(dist >= 1000 ? fmtInt(dist) : fmtDec(dist, 1), unit)),
                   const SizedBox(width: 1),
                   Expanded(child: cell('${st.pois}', 'lugares', color: Br.gold)),
                 ]),
@@ -200,46 +213,34 @@ class ProgressScreen extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              Text('Por ciudad', style: BrText.ui(17, weight: FontWeight.w700)),
+              Text(cities.length > 3 ? 'Tus más explorados' : 'Por ciudad', style: BrText.ui(17, weight: FontWeight.w700)),
               const Spacer(),
               Text(cities.length == 1 ? '1 municipio' : '${cities.length} municipios',
                   style: BrText.ui(12, color: Br.textMuted)),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 8),
           if (cities.isEmpty)
             Text('Explora para identificar tu primera ciudad.',
                 style: BrText.ui(13, color: Br.textMuted)),
-          for (final c in cities)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 14),
-              child: Opacity(
-                opacity: s.cityPercent(c) < 0.05 ? .6 : 1,
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      Expanded(
-                        child: Text(c.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: BrText.ui(15, weight: FontWeight.w700)),
-                      ),
-                      Text(fmtPercentExact(s.cityPercent(c), localDecimals), style: BrText.display(20)),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  BrBar(value: s.cityPercent(c) / 100, height: 4, color: Br.green, minWidth: 8),
-                  if (s.cityPercent(c) >= 0.05) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                        '${fmtDec(s.cityKm2(c))} km² explorados de ~${fmtInt(c.area / 1e6)} km²',
-                        style: BrText.ui(12, color: Br.textMuted)),
-                  ],
-                ]),
-              ),
+          // Only the first few here; the rest have their own screen.
+          for (final c in cities.take(3))
+            CityRow(
+              state: s,
+              city: c,
+              share: s.cityPercent(cities.first) <= 0
+                  ? 0
+                  : s.cityPercent(c) / s.cityPercent(cities.first),
+              onTap: () => showCity(context, s, c, onShowMap),
             ),
+          if (cities.length > 3) ...[
+            const SizedBox(height: 10),
+            SeeAllCard(
+              title: 'Ver los ${cities.length} municipios',
+              note: 'Busca, ordena y compara',
+              onTap: () => Navigator.of(context).push(CitiesScreen.route(s, onShowMap)),
+            ),
+          ],
         ],
       ),
       const Positioned(left: 0, right: 0, bottom: 0, child: BottomFade()),

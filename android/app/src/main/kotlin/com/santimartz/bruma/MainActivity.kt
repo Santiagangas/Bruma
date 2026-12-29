@@ -169,6 +169,11 @@ class MainActivity : FlutterActivity() {
                     "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
                 Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).setData(app),
             )
+            // Where Google keeps the Timeline and its export.
+            "location" -> listOf(
+                Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS),
+                Intent(Settings.ACTION_SETTINGS),
+            )
             "notifications" -> listOf(
                 Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),

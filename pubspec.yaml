@@ -74,7 +74,15 @@ flutter:
 
   # Typefaces from the Bruma design (SIL Open Font License, see
   # assets/fonts/OFL.txt). Bundled so the app needs no font downloads.
+  assets:
+    - assets/icons/google_maps.png
+
   fonts:
+    # Only for the Google Maps button (SIL OFL, see GoogleSans-OFL.txt).
+    - family: GoogleSans
+      fonts:
+        - asset: assets/fonts/GoogleSans-500.ttf
+          weight: 500
     - family: Sora
       fonts:
         - asset: assets/fonts/Sora-300.ttf
