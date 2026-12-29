@@ -21,6 +21,18 @@ class _Ring {
     return inside;
   }
 
+  /// Whether the outline may pass through a box (never misses one).
+  bool touchesBox(double lat0, double lat1, double lon0, double lon1) {
+    final len = lats.length;
+    for (var i = 0, j = len - 1; i < len; j = i++) {
+      final yi = lats[i], yj = lats[j], xi = lons[i], xj = lons[j];
+      if (yi < lat0 && yj < lat0 || yi > lat1 && yj > lat1) continue;
+      if (xi < lon0 && xj < lon0 || xi > lon1 && xj > lon1) continue;
+      return true;
+    }
+    return false;
+  }
+
   /// Area in m² on a spherical Earth, accurate from a block to a country.
   double area() {
     const r = 6371008.8;
@@ -117,6 +129,26 @@ class GeoShape {
       if (p.contains(lat, lon)) return true;
     }
     return false;
+  }
+
+  /// How many of [cells], all inside the same bucket (see [Cells]), are in
+  /// this area. When no border passes through the bucket one test is enough.
+  int countInBucket(int bucket, List<int> cells) {
+    const side = 1 << Cells.bucketShift;
+    final x = bucket ~/ Cells.bucketsPerSide * side;
+    final y = bucket % Cells.bucketsPerSide * side;
+    final lat1 = Cells.yToLat(y.toDouble());
+    final lat0 = Cells.yToLat((y + side).toDouble());
+    final lon0 = Cells.xToLon(x.toDouble());
+    final lon1 = Cells.xToLon((x + side).toDouble());
+    if (lat1 < minLat || lat0 > maxLat || lon1 < minLon || lon0 > maxLon) {
+      return 0;
+    }
+    final border = _polygons.any((p) =>
+        p.outer.touchesBox(lat0, lat1, lon0, lon1) ||
+        p.holes.any((h) => h.touchesBox(lat0, lat1, lon0, lon1)));
+    if (!border) return containsCell(cells.first) ? cells.length : 0;
+    return cells.where(containsCell).length;
   }
 
   bool containsCell(int key) {

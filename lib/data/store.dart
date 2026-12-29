@@ -160,6 +160,54 @@ class Store {
     });
   }
 
+  /// Adds an imported history, all of it or nothing. Existing rows are never
+  /// changed, except [specks] (complete masks) and [meta]. [dayCells] is
+  /// added to each day's count.
+  Future<void> addHistory({
+    required List<int> cells,
+    required List<int> cellTs,
+    required List<(double, double)> points,
+    required List<int> fills,
+    required Map<int, int> specks,
+    required Map<String, int> dayCells,
+    required Map<String, String> meta,
+  }) async {
+    await _db.transaction((txn) async {
+      // Many rows per statement: there can be millions. Only numbers go in
+      // the text of the statement.
+      Future<void> insert(
+          String into, int count, String Function(int) row) async {
+        const size = 400;
+        for (var i = 0; i < count; i += size) {
+          final end = i + size < count ? i + size : count;
+          await txn.execute('INSERT OR $into VALUES '
+              '${[for (var j = i; j < end; j++) '(${row(j)})'].join(',')}');
+        }
+      }
+
+      await insert('IGNORE INTO cells (id, ts)', cells.length,
+          (i) => '${cells[i]},${cellTs[i]}');
+      await insert('IGNORE INTO points (lat, lon)', points.length,
+          (i) => '${points[i].$1},${points[i].$2}');
+      await insert('IGNORE INTO fills (id)', fills.length, (i) => '${fills[i]}');
+      final masks = specks.entries.toList();
+      await insert('REPLACE INTO specks (id, mask)', masks.length,
+          (i) => '${masks[i].key},${masks[i].value}');
+      final batch = txn.batch();
+      dayCells.forEach((day, count) {
+        batch.rawInsert(
+            'INSERT OR IGNORE INTO days (day, cells) VALUES (?, 0)', [day]);
+        batch.rawUpdate(
+            'UPDATE days SET cells = cells + ? WHERE day = ?', [count, day]);
+      });
+      meta.forEach((k, v) {
+        batch.insert('meta', {'key': k, 'value': v},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      });
+      await batch.commit(noResult: true);
+    });
+  }
+
   Future<List<int>> loadCells() async {
     final rows = await _db.rawQuery('SELECT id FROM cells');
     return [for (final r in rows) r['id'] as int];

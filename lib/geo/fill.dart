@@ -147,6 +147,11 @@ class CoverIndex {
     _maxR = 0;
   }
 
+  /// Forgets the remembered searches once there are many of them.
+  void trimCache() {
+    if (_near.length > 50000) _near.clear();
+  }
+
   /// Every circle that can reach cell (cx, cy).
   List<(double, double, double)> near(int cx, int cy) {
     final key = Cells.key(cx, cy);

@@ -12,6 +12,7 @@ import 'game/progress.dart';
 import 'game/stats.dart';
 import 'geo/cells.dart';
 import 'geo/fill.dart';
+import 'geo/timeline_import.dart';
 import 'models.dart';
 import 'services/osm.dart';
 import 'services/tracker.dart';
@@ -134,14 +135,15 @@ Map<String, int> _countCellsPerCity(
       City(id: e.key, name: '', geojson: e.value)
   ];
   final counts = {for (final c in cities) c.id: 0};
+  final byBucket = <int, List<int>>{};
   for (final key in cells) {
-    final p = Cells.center(key);
-    for (final c in cities) {
-      if (c.shape.contains(p.latitude, p.longitude)) {
-        counts[c.id] = counts[c.id]! + 1;
-      }
-    }
+    (byBucket[Cells.bucketOf(key)] ??= []).add(key);
   }
+  byBucket.forEach((bucket, keys) {
+    for (final c in cities) {
+      counts[c.id] = counts[c.id]! + c.shape.countInBucket(bucket, keys);
+    }
+  });
   return counts;
 }
 
@@ -154,6 +156,17 @@ Future<({List<int> cells, List<int> fills, Map<int, int> specks})>
     _backfillInBackground(List<int> cells, List<(double, double)> points,
             List<int> fills, Map<int, int> specks) =>
         Isolate.run(() => backfill(cells, points, fills, specks));
+
+Future<TimelineImport> _readTimelineInBackground(
+        String path, ExploredSnapshot have, SendPort progress) =>
+    Isolate.run(() => readTimeline(
+        path,
+        have,
+        const PathRules(
+            maxGapMeters: maxGapMeters,
+            maxPauseGapMeters: maxPauseGapMeters,
+            maxGapSpeed: maxGapSpeed),
+        onProgress: progress.send));
 
 class AppState extends ChangeNotifier {
   AppState({Store? store, OsmClient? osm, NativeTracker? tracker})
@@ -184,6 +197,34 @@ class AppState extends ChangeNotifier {
   /// Fog-clearing points, grouped by bucket for fast drawing.
   final Map<int, List<FogPoint>> fogBuckets = {};
   final Set<int> _pointCells = {};
+
+  /// The same circles thinned out for drawing from far away: per level, at
+  /// most one in each square of 2^level cells.
+  static const _coarseLevels = [2, 4, 6, 8];
+  final List<Set<int>> _coarseTaken = [for (final _ in _coarseLevels) {}];
+  final List<List<FogPoint>> _coarseFog = [for (final _ in _coarseLevels) []];
+
+  /// Circles to draw when a pixel is [cellsPerPixel] cells wide, or null to
+  /// draw them all from [fogBuckets].
+  List<FogPoint>? coarseFog(double cellsPerPixel) {
+    for (var i = _coarseLevels.length - 1; i >= 0; i--) {
+      if (1 << _coarseLevels[i] <= cellsPerPixel) return _coarseFog[i];
+    }
+    return null;
+  }
+
+  void _putFog(int bucket, FogPoint p) {
+    (fogBuckets[bucket] ??= []).add(p);
+    for (var i = 0; i < _coarseLevels.length; i++) {
+      final level = _coarseLevels[i];
+      // Taken in a finer level: also taken in the coarser ones.
+      if (!_coarseTaken[i]
+          .add(Cells.key(p.x.floor() >> level, p.y.floor() >> level))) {
+        return;
+      }
+      _coarseFog[i].add(p);
+    }
+  }
 
   /// Cells cleared because they were enclosed by explored ground.
   final Set<int> _fillCells = {};
@@ -328,6 +369,12 @@ class AppState extends ChangeNotifier {
   final List<int> _pendingTiles = [];
   bool _tilesBusy = false;
 
+  /// Left to look up after importing a Google Maps history: like
+  /// [_pendingAreas] and [_pendingTiles], but without a celebration for
+  /// every municipality and place of the past.
+  final List<LatLng> _importedAreas = [];
+  final Set<int> _importedTiles = {};
+
   // ---------------------------------------------------------------- loading
 
   Future<void> init() async {
@@ -407,6 +454,10 @@ class AppState extends ChangeNotifier {
     cells.clear();
     buckets.clear();
     fogBuckets.clear();
+    for (var i = 0; i < _coarseLevels.length; i++) {
+      _coarseTaken[i].clear();
+      _coarseFog[i].clear();
+    }
     _pointCells.clear();
     _fillCells.clear();
     _specks.clear();
@@ -479,6 +530,12 @@ class AppState extends ChangeNotifier {
     _pendingTiles
       ..clear()
       ..addAll(_decodeInts(meta['pending_tiles']));
+    _importedAreas
+      ..clear()
+      ..addAll(_decodePoints(meta['pending_import_areas']));
+    _importedTiles
+      ..clear()
+      ..addAll(_decodeInts(meta['pending_import_tiles']));
     final lat = double.tryParse(meta['last_lat'] ?? '');
     final lon = double.tryParse(meta['last_lon'] ?? '');
     if (lat != null && lon != null) lastKnown = LatLng(lat, lon);
@@ -498,7 +555,7 @@ class AppState extends ChangeNotifier {
     final key = Cells.keyAt(lat, lon);
     if (!_pointCells.add(key)) return false;
     final p = FogPoint(lat, lon, born: born);
-    (fogBuckets[Cells.bucketOf(key)] ??= []).add(p);
+    _putFog(Cells.bucketOf(key), p);
     _cover.add(p.x, p.y, p.r);
     return true;
   }
@@ -507,7 +564,7 @@ class AppState extends ChangeNotifier {
   bool _addFill(int key, {DateTime? born}) {
     if (!_fillCells.add(key)) return false;
     final p = FogPoint.fill(key, born: born);
-    (fogBuckets[Cells.bucketOf(key)] ??= []).add(p);
+    _putFog(Cells.bucketOf(key), p);
     _cover.add(p.x, p.y, p.r);
     return true;
   }
@@ -519,10 +576,10 @@ class AppState extends ChangeNotifier {
     final added = mask & ~had;
     if (added == 0) return 0;
     _specks[cell] = had | added;
-    final list = fogBuckets[Cells.bucketOf(cell)] ??= [];
+    final bucket = Cells.bucketOf(cell);
     for (final (x, y) in Specks.centres(cell, added)) {
       final p = FogPoint.raw(x, y, Specks.radius, born: born);
-      list.add(p);
+      _putFog(bucket, p);
       _cover.add(p.x, p.y, p.r);
     }
     return added;
@@ -1065,6 +1122,9 @@ class AppState extends ChangeNotifier {
         'pending_areas': jsonEncode(
             [for (final q in _pendingAreas) [q.latitude, q.longitude]]),
         'pending_tiles': jsonEncode(_pendingTiles),
+        'pending_import_areas': jsonEncode(
+            [for (final q in _importedAreas) [q.latitude, q.longitude]]),
+        'pending_import_tiles': jsonEncode(_importedTiles.toList()),
       };
   }
 
@@ -1123,7 +1183,7 @@ class AppState extends ChangeNotifier {
               added.add(p);
             }
           }
-          await _discoverExplored(added);
+          await _discoverExplored(added, quiet: _importedTiles.remove(tile));
           await _saveMeta();
           notifyListeners();
         } catch (e) {
@@ -1140,7 +1200,7 @@ class AppState extends ChangeNotifier {
 
   /// Newly downloaded places you already walked past (e.g. without signal)
   /// count as discovered. Only the first few get their own moment.
-  Future<void> _discoverExplored(List<Poi> fresh) async {
+  Future<void> _discoverExplored(List<Poi> fresh, {bool quiet = false}) async {
     final now = DateTime.now();
     var shown = 0;
     for (final poi in fresh) {
@@ -1151,11 +1211,11 @@ class AppState extends ChangeNotifier {
       if (!Cells.around(poi.point, r).any(cells.contains)) continue;
       poi.discovered = now.millisecondsSinceEpoch;
       await _store.markDiscovered(poi.id, poi.discovered!);
-      if (shown++ < 3) {
+      if (shown++ < 3 && !quiet) {
         _events.add(GameEvent(EventKind.place, poi: poi, xp: poi.info.xp));
       }
     }
-    if (shown > 0) await _checkBadges(now);
+    if (shown > 0) await _checkBadges(now, silent: quiet);
   }
 
   // ----------------------------------------------------------------- cities
@@ -1226,13 +1286,18 @@ class AppState extends ChangeNotifier {
   }
 
   /// Places and tiles still waiting for a connection.
-  int get pendingCount => _pendingAreas.length + _pendingTiles.length;
+  int get pendingCount =>
+      _pendingAreas.length + _importedAreas.length + _pendingTiles.length;
 
   /// Looks up what was left pending without signal: areas first (they give
   /// percentages and XP), then place tiles.
   Future<void> _drainPending() async {
     if (_cityBusy || !_netAllowed) return;
-    if (_pendingAreas.isEmpty && _pendingTiles.isEmpty) return;
+    if (_pendingAreas.isEmpty &&
+        _importedAreas.isEmpty &&
+        _pendingTiles.isEmpty) {
+      return;
+    }
     if (DateTime.now().difference(_lastPendingRun).inMinutes < 2) return;
     _lastPendingRun = DateTime.now();
     _cityBusy = true;
@@ -1250,6 +1315,24 @@ class AppState extends ChangeNotifier {
         await _saveMeta();
         await Future<void>.delayed(const Duration(seconds: 2));
       }
+      while (_importedAreas.isNotEmpty && _netAllowed) {
+        final p = _importedAreas.first;
+        // Usually found already with another point of the same municipality.
+        final known = cityAt(p.latitude, p.longitude) != null;
+        if (!known) {
+          try {
+            await _identifyAreas(p, quiet: true);
+          } catch (e) {
+            debugPrint('Zona importada sin conexión: $e');
+            _netFailed();
+            break;
+          }
+        }
+        _importedAreas.remove(p);
+        if (known) continue;
+        await _saveMeta();
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
     } finally {
       _cityBusy = false;
     }
@@ -1258,7 +1341,7 @@ class AppState extends ChangeNotifier {
 
   /// Finds and saves the areas around [p] that are not known yet. Throws if
   /// there is no connection, so the caller can try again later.
-  Future<void> _identifyAreas(LatLng p) async {
+  Future<void> _identifyAreas(LatLng p, {bool quiet = false}) async {
     bool knownAt(AreaKind k) => allAreas
         .any((c) => c.kind == k && c.shape.contains(p.latitude, p.longitude));
     final missing = {
@@ -1291,8 +1374,10 @@ class AppState extends ChangeNotifier {
       final at = position ?? lastKnown;
       if (at != null) _updateCurrentCity(at);
       if (area.kind == AreaKind.ciudad) {
-        _events.add(GameEvent(EventKind.city, city: area, xp: xpPerCity));
-        await _checkBadges(DateTime.now());
+        if (!quiet) {
+          _events.add(GameEvent(EventKind.city, city: area, xp: xpPerCity));
+        }
+        await _checkBadges(DateTime.now(), silent: quiet);
       }
       notifyListeners();
     }
@@ -1345,6 +1430,165 @@ class AppState extends ChangeNotifier {
     badgesVersion.value++;
     notifyListeners();
     unawaited(_backfill());
+  }
+
+  /// Reads a Timeline file exported by Google Maps and works out what it
+  /// would add. Nothing changes until [applyTimeline].
+  Future<TimelineImport> readTimelineFile(String path,
+      {void Function(double)? onProgress}) async {
+    final port = ReceivePort();
+    port.listen((v) => onProgress?.call(v as double));
+    try {
+      return await _readTimelineInBackground(
+          path,
+          ExploredSnapshot(
+              cells: cells.toList(),
+              points: await _store.loadPoints(),
+              fills: _fillCells.toList(),
+              specks: Map.of(_specks)),
+          port.sendPort);
+    } finally {
+      port.close();
+    }
+  }
+
+  /// Adds an imported history to the progress, on the days it happened.
+  /// Everything already here stays; importing the same file again adds
+  /// nothing.
+  Future<void> applyTimeline(TimelineImport t) {
+    // Between two GPS readings, never in the middle of one.
+    final done = _chain.then((_) => _applyTimeline(t));
+    _chain = done.catchError((Object e) {
+      debugPrint('No se pudo importar el historial: $e');
+    });
+    return done;
+  }
+
+  Future<void> _applyTimeline(TimelineImport t) async {
+    final xpBefore = xp;
+    // What was explored while the file was being read is not new any more.
+    final fresh = <int>[], ts = <int>[];
+    final dayCells = <String, int>{};
+    var night = 0, early = 0;
+    for (var i = 0; i < t.cells.length; i++) {
+      if (cells.contains(t.cells[i])) continue;
+      fresh.add(t.cells[i]);
+      ts.add(t.cellTs[i]);
+      final day = t.cellDay[i], hour = t.cellHour[i];
+      dayCells[day] = (dayCells[day] ?? 0) + 1;
+      if (hour >= 22 || hour < 4) night++;
+      if (hour >= 4 && hour < 8) early++;
+    }
+    final now = DateTime.now();
+    for (final k in t.enclosed) {
+      if (cells.contains(k)) continue;
+      fresh.add(k);
+      ts.add(now.millisecondsSinceEpoch);
+    }
+    final points = [
+      for (final p in t.points)
+        if (!_pointCells.contains(Cells.keyAt(p.$1, p.$2))) p
+    ];
+    final fills = [
+      for (final k in t.fills)
+        if (!_fillCells.contains(k)) k
+    ];
+    final specks = {
+      for (final e in t.specks.entries) e.key: e.value | (_specks[e.key] ?? 0)
+    };
+
+    // A day recorded by both keeps the larger figure: it is the same walk.
+    final meters = <String, double>{}, seconds = <String, double>{};
+    var moreMeters = 0.0, moreSeconds = 0.0;
+    t.dayMeters.forEach((day, m) {
+      final mine = dayMeters[day] ?? 0;
+      if (m <= mine) return;
+      meters[day] = m;
+      moreMeters += m - mine;
+    });
+    t.daySeconds.forEach((day, s) {
+      final mine = daySeconds[day] ?? 0;
+      if (s <= mine) return;
+      seconds[day] = s;
+      moreSeconds += s - mine;
+    });
+
+    await _store.addHistory(
+      cells: fresh,
+      cellTs: ts,
+      points: points,
+      fills: fills,
+      specks: specks,
+      dayCells: dayCells,
+      meta: {
+        for (final e in meters.entries)
+          'dist:${e.key}': e.value.toStringAsFixed(1),
+        for (final e in seconds.entries)
+          'walk:${e.key}': e.value.toStringAsFixed(0),
+        'distance_m': (distanceM + moreMeters).toStringAsFixed(1),
+        'walk_s': (walkSeconds + moreSeconds).toStringAsFixed(0),
+        'night_cells': '${nightCells + night}',
+        'early_cells': '${earlyCells + early}',
+      },
+    );
+
+    // Saved: now the same in memory.
+    _addToMemory(fresh);
+    for (final (lat, lon) in points) {
+      _addPoint(lat, lon);
+    }
+    fills.forEach(_addFill);
+    specks.forEach(_addSpecks);
+    dayCells.forEach((d, n) => days[d] = (days[d] ?? 0) + n);
+    dayMeters.addAll(meters);
+    daySeconds.addAll(seconds);
+    distanceM += moreMeters;
+    walkSeconds += moreSeconds;
+    nightCells += night;
+    earlyCells += early;
+    _queueImported(fresh);
+    await _saveMeta();
+    cellsVersion.value++;
+    notifyListeners();
+
+    if (allAreas.isNotEmpty && fresh.isNotEmpty) {
+      final added = await _countInBackground(
+          fresh, {for (final c in allAreas) c.id: c.geojson});
+      added.forEach((id, n) => cityCells[id] = (cityCells[id] ?? 0) + n);
+    }
+    await _discoverExplored(pois.values.toList(), quiet: true);
+    await _checkBadges(now, silent: true);
+    // The running session did not earn any of this.
+    sessionXpStart += xp - xpBefore;
+    notifyListeners();
+    unawaited(syncPending());
+  }
+
+  /// Notes where to look up municipalities (one point every 5 km or so) and
+  /// the tiles whose places to download: only those explored the most, as
+  /// years of travel cross thousands. The rest come when you go back.
+  void _queueImported(List<int> fresh) {
+    const maxTiles = 150, maxAreas = 600;
+    List<MapEntry<int, List<int>>> grouped(int zoom) {
+      final shift = Cells.zoom - zoom;
+      final groups = <int, List<int>>{};
+      for (final k in fresh) {
+        final id = (Cells.xOf(k) >> shift) * (1 << zoom) + (Cells.yOf(k) >> shift);
+        (groups[id] ??= []).add(k);
+      }
+      return groups.entries.toList()
+        ..sort((a, b) => b.value.length.compareTo(a.value.length));
+    }
+
+    for (final g in grouped(13).take(maxAreas)) {
+      final p = Cells.center(g.value[g.value.length ~/ 2]);
+      if (cityAt(p.latitude, p.longitude) == null) _importedAreas.add(p);
+    }
+    for (final g in grouped(OsmClient.poiTileZoom).take(maxTiles)) {
+      if (_poiTiles.contains(g.key) || _pendingTiles.contains(g.key)) continue;
+      _pendingTiles.add(g.key);
+      _importedTiles.add(g.key);
+    }
   }
 
   Future<void> wipe() async {

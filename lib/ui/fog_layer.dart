@@ -122,13 +122,20 @@ class _FogPainter extends CustomPainter {
       edges.addOval(Rect.fromCircle(center: c, radius: r + 1.5));
     }
 
+    // Zoomed out, circles closer than a pixel look like one: draw the
+    // thinned list instead of the whole history.
+    final coarse = state.coarseFog(1 / unitPx);
+    if (coarse != null) coarse.forEach(addPoint);
+
     const shift = Cells.bucketShift;
     final bx0 = math.max(x0.floor(), 0) >> shift;
     final bx1 = math.max(x1.ceil(), 0) >> shift;
     final by0 = math.max(y0.floor(), 0) >> shift;
     final by1 = math.max(y1.ceil(), 0) >> shift;
     final visibleBuckets = (bx1 - bx0 + 1) * (by1 - by0 + 1);
-    if (visibleBuckets < state.fogBuckets.length) {
+    if (coarse != null) {
+      // Already drawn.
+    } else if (visibleBuckets < state.fogBuckets.length) {
       for (var bx = bx0; bx <= bx1; bx++) {
         for (var by = by0; by <= by1; by++) {
           state.fogBuckets[Cells.bucketKey(bx, by)]?.forEach(addPoint);

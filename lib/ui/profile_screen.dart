@@ -11,6 +11,7 @@ import 'package:share_plus/share_plus.dart';
 
 import '../app_state.dart';
 import '../game/progress.dart';
+import '../geo/timeline_import.dart';
 import '../settings.dart';
 import 'appearance_screen.dart';
 import 'format.dart';
@@ -146,6 +147,110 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
     } catch (e) {
       if (mounted) _toast('No se pudo importar: $e');
     }
+  }
+
+  /// Adds the history of a Timeline file exported by Google Maps. It is
+  /// read first and nothing changes until you accept.
+  Future<void> _importTimeline() async {
+    final step = ValueNotifier<(String, double?)>(('Copiando el archivo…', null));
+    final nav = Navigator.of(context, rootNavigator: true);
+    var open = false;
+    void showProgress() {
+      open = true;
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PopScope(
+          canPop: false,
+          child: AlertDialog(
+            title: const Text('Historial de Google Maps'),
+            content: ValueListenableBuilder(
+              valueListenable: step,
+              builder: (_, v, _) => Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(v.$1),
+                  const SizedBox(height: 16),
+                  LinearProgressIndicator(
+                      value: v.$2, color: Br.green, backgroundColor: Br.outline),
+                  const SizedBox(height: 16),
+                  Text('Con archivos grandes puede tardar varios minutos. No cierres Bruma.',
+                      style: BrText.ui(12, color: Br.textMuted, height: 1.4)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    void hideProgress() {
+      if (open) nav.pop();
+      open = false;
+    }
+
+    try {
+      final files = await FilePicker.pickFiles(
+        type: FileType.any,
+        onFileLoading: (status) {
+          if (status == FilePickerStatus.picking && !open && mounted) showProgress();
+        },
+      );
+      final path = files.isEmpty ? null : files.first.path;
+      if (path == null || !mounted) return;
+      step.value = ('Leyendo tus recorridos…', 0);
+      if (!open) showProgress();
+      final found = await s.readTimelineFile(path,
+          onProgress: (p) => step.value = (
+                p < .6 ? 'Leyendo tus recorridos…' : 'Despejando la niebla…',
+                p
+              ));
+      hideProgress();
+      if (!mounted) return;
+      if (found.pointsRead == 0) {
+        _toast('El archivo no tiene recorridos.');
+        return;
+      }
+      if (await _confirmTimeline(found) != true || !mounted) return;
+      step.value = ('Guardando…', null);
+      showProgress();
+      await s.applyTimeline(found);
+      hideProgress();
+      await _refresh();
+      if (mounted) _toast('Historial de Google Maps añadido.');
+    } catch (e) {
+      hideProgress();
+      if (mounted) {
+        _toast('No se pudo importar: ${e is FormatException ? e.message : e}');
+      }
+    } finally {
+      hideProgress();
+      try {
+        // Android hands over a copy of the file, as big as the original.
+        await FilePicker.clearTemporaryFiles();
+      } catch (_) {}
+    }
+  }
+
+  Future<bool?> _confirmTimeline(TimelineImport t) {
+    String day(String? d) => fmtDate(DateTime.parse(d!));
+    final km = t.dayMeters.values.fold(0.0, (a, m) => a + m) / 1000;
+    return showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('¿Añadir este historial?'),
+        content: Text('Del ${day(t.firstDay)} al ${day(t.lastDay)}: '
+            '${fmtInt(t.pointsRead)} puntos y ${fmtInt(km)} km, sin contar vuelos.\n\n'
+            '${t.newCells == 0 ? 'Todo ese terreno ya está despejado en tu mapa.' : 'Despejará ${fmtInt(t.newCells)} celdas nuevas.'} '
+            'Lo que ya tienes en Bruma se conserva. No se puede deshacer: exporta '
+            'antes un respaldo si quieres poder volver atrás.'),
+        actions: [
+          TextAction('Cancelar', onPressed: () => Navigator.pop(ctx, false)),
+          TextAction('Añadir', onPressed: () => Navigator.pop(ctx, true)),
+        ],
+      ),
+    );
   }
 
   Future<void> _wipe() async {
@@ -502,6 +607,19 @@ class _ProfileScreenState extends State<ProfileScreen> with WidgetsBindingObserv
             ),
           ),
         ])),
+        const SizedBox(height: 12),
+        _row(
+          onTap: _importTimeline,
+          child: Row(children: [
+            const BrIcon(BrIcons.route, size: 22, color: Br.green),
+            const SizedBox(width: 14),
+            Expanded(
+              child: _titled('Importar de Google Maps',
+                  'Añade tus rutas antiguas desde el archivo .json'),
+            ),
+            const BrIcon(BrIcons.chevron, size: 18, color: Br.textMuted, stroke: 2),
+          ]),
+        ),
         const SizedBox(height: 12),
         Text('El respaldo es un único archivo que tú guardas donde quieras. Bruma no lo sube a ningún sitio.',
             style: BrText.ui(12, color: Br.textMuted, height: 1.5)),
