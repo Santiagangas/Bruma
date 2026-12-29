@@ -19,9 +19,34 @@ class OsmClient {
     'CO': 6, 'MX': 6, 'EC': 6, 'VE': 6, 'BO': 6, 'PY': 6,
   };
 
-  /// The municipality at [p] with its boundary: Overpass finds which
-  /// boundaries contain the point, Nominatim provides the outline.
-  Future<({String id, String name, String geojson})?> cityAt(LatLng p) async {
+  /// OSM admin_level of localities (localidades, comunas) by country. Where
+  /// missing, the first level inside the municipality is used.
+  static const _localityLevel = {'CO': 8};
+
+  /// Local name of the first level below the country.
+  static const _regionLabel = {
+    'CO': 'Departamento', 'PE': 'Departamento', 'BO': 'Departamento',
+    'PY': 'Departamento', 'UY': 'Departamento', 'GT': 'Departamento',
+    'HN': 'Departamento', 'SV': 'Departamento', 'NI': 'Departamento',
+    'AR': 'Provincia', 'EC': 'Provincia', 'ES': 'Provincia',
+    'PA': 'Provincia', 'CR': 'Provincia', 'DO': 'Provincia', 'CU': 'Provincia',
+    'MX': 'Estado', 'VE': 'Estado', 'BR': 'Estado', 'US': 'Estado',
+    'CL': 'Región', 'FR': 'Región', 'IT': 'Región',
+  };
+
+  /// Outline detail (degrees) by kind: big areas need far fewer points.
+  static const _detail = {
+    AreaKind.localidad: '0.0002',
+    AreaKind.urbana: '0.0002',
+    AreaKind.ciudad: '0.0002',
+    AreaKind.region: '0.002',
+    AreaKind.pais: '0.01',
+  };
+
+  /// The administrative areas containing [p], one per kind when OSM has it:
+  /// Overpass finds which boundaries contain the point. Outlines are fetched
+  /// separately with [boundary].
+  Future<List<AreaRef>> areasAt(LatLng p) async {
     final q = '[out:json][timeout:25];'
         'is_in(${p.latitude},${p.longitude})->.a;'
         'rel(pivot.a)[boundary=administrative];out tags;';
@@ -31,34 +56,102 @@ class OsmClient {
     ];
     int levelOf(Map<String, dynamic> e) =>
         int.tryParse('${(e['tags'] as Map?)?['admin_level']}') ?? 0;
+    Map<String, dynamic>? countryRel;
     String? country;
     for (final e in rels) {
       if (levelOf(e) == 2) {
+        countryRel = e;
         country = (e['tags'] as Map)['ISO3166-1:alpha2'] as String? ??
             (e['tags'] as Map)['ISO3166-1'] as String?;
       }
     }
     final target = _municipalityLevel[country] ?? 8;
-    // The exact level if present, otherwise the closest larger area.
-    Map<String, dynamic>? pick;
+
+    // City: the exact level if present, otherwise the closest larger area.
+    Map<String, dynamic>? city;
     for (final e in rels) {
       final l = levelOf(e);
       if (l < 3 || l > target) continue;
-      if (pick == null || l > levelOf(pick)) pick = e;
+      if (city == null || l > levelOf(city)) city = e;
     }
-    if (pick == null) return null;
-    final id = pick['id'];
+    final cityLevel = city == null ? target : levelOf(city);
 
+    // Region: the level below the country, ideally 4.
+    Map<String, dynamic>? region;
+    for (final e in rels) {
+      final l = levelOf(e);
+      if (l < 3 || l >= cityLevel) continue;
+      if (region == null ||
+          (l - 4).abs() < (levelOf(region) - 4).abs() ||
+          ((l - 4).abs() == (levelOf(region) - 4).abs() &&
+              l < levelOf(region))) {
+        region = e;
+      }
+    }
+
+    // Locality: the country's usual level, else the first one inside the
+    // city.
+    Map<String, dynamic>? local;
+    if (city != null) {
+      final wanted = _localityLevel[country];
+      for (final e in rels) {
+        final l = levelOf(e);
+        if (l <= cityLevel || l > 10) continue;
+        if (l == wanted) {
+          local = e;
+          break;
+        }
+        if (local == null || l < levelOf(local)) local = e;
+      }
+    }
+
+    // Urban area: a level between the municipality and the locality, when
+    // OSM has one (Bogotá ciudad, inside the Bogotá D.C. municipality).
+    Map<String, dynamic>? urban;
+    if (local != null && levelOf(local) == _localityLevel[country]) {
+      for (final e in rels) {
+        final l = levelOf(e);
+        if (l <= cityLevel || l >= levelOf(local)) continue;
+        if (urban == null || l > levelOf(urban)) urban = e;
+      }
+    }
+
+    AreaRef ref(Map<String, dynamic> e, AreaKind kind, String label) => AreaRef(
+          id: 'relation/${e['id']}',
+          kind: kind,
+          label: label,
+          name: ((e['tags'] as Map)['name:es'] as String? ??
+                  (e['tags'] as Map)['name'] as String?)
+              ?.trim(),
+        );
+    return [
+      if (local != null) ref(local, AreaKind.localidad, _localLabel(local)),
+      if (urban != null) ref(urban, AreaKind.urbana, 'Ciudad'),
+      if (city != null) ref(city, AreaKind.ciudad, 'Municipio'),
+      if (region != null)
+        ref(region, AreaKind.region, _regionLabel[country] ?? 'Región'),
+      if (countryRel != null) ref(countryRel, AreaKind.pais, 'País'),
+    ];
+  }
+
+  /// "Comuna" for Medellín's comunas, "Localidad" otherwise.
+  static String _localLabel(Map<String, dynamic> e) {
+    final name = '${(e['tags'] as Map)['name'] ?? ''}'.toLowerCase();
+    return name.startsWith('comuna') ? 'Comuna' : 'Localidad';
+  }
+
+  /// Outline of [area] from Nominatim, or null if it has none usable.
+  Future<City?> boundary(AreaRef area) async {
     final uri = Uri.https('nominatim.openstreetmap.org', '/lookup', {
-      'osm_ids': 'R$id',
+      'osm_ids': 'R${area.id.split('/').last}',
       'format': 'jsonv2',
       'polygon_geojson': '1',
-      'polygon_threshold': '0.0002',
+      'polygon_threshold': _detail[area.kind]!,
       'accept-language': 'es',
     });
     final res = await _http
         .get(uri, headers: {'User-Agent': userAgent})
-        .timeout(const Duration(seconds: 20));
+        .timeout(const Duration(seconds: 30));
     if (res.statusCode != 200) return null;
     final list = jsonDecode(utf8.decode(res.bodyBytes)) as List<dynamic>;
     if (list.isEmpty) return null;
@@ -66,38 +159,38 @@ class OsmClient {
     final geo = j['geojson'];
     if (geo is! Map<String, dynamic>) return null;
     if (geo['type'] != 'Polygon' && geo['type'] != 'MultiPolygon') return null;
-    final tagName = ((pick['tags'] as Map)['name'] as String?)?.trim();
     final name = (j['name'] as String?)?.trim();
-    return (
-      id: 'relation/$id',
+    return City(
+      id: area.id,
       name: (name != null && name.isNotEmpty)
           ? name
-          : (tagName ?? 'Lugar sin nombre'),
+          : (area.name ?? 'Lugar sin nombre'),
       geojson: jsonEncode(geo),
+      kind: area.kind,
+      label: area.label,
     );
   }
 
-  /// Runs an Overpass query, waiting and retrying if the free server is busy.
+  /// Runs an Overpass query. If the free server is busy it waits and tries
+  /// again; without connection it fails at once, so no signal does not mean
+  /// a minute of retries.
   Future<Map<String, dynamic>> _overpass(String query) async {
-    Object? lastError;
-    for (var attempt = 0; attempt < 3; attempt++) {
-      if (attempt > 0) {
-        await Future<void>.delayed(Duration(seconds: 8 * attempt));
+    for (var attempt = 0;; attempt++) {
+      final res = await _http
+          .post(Uri.https('overpass-api.de', '/api/interpreter'),
+              headers: {'User-Agent': userAgent}, body: {'data': query})
+          .timeout(const Duration(seconds: 40));
+      if (res.statusCode == 200) {
+        return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
       }
-      try {
-        final res = await _http
-            .post(Uri.https('overpass-api.de', '/api/interpreter'),
-                headers: {'User-Agent': userAgent}, body: {'data': query})
-            .timeout(const Duration(seconds: 40));
-        if (res.statusCode == 200) {
-          return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
-        }
-        lastError = http.ClientException('Overpass ${res.statusCode}');
-      } catch (e) {
-        lastError = e;
+      final busy = res.statusCode == 429 ||
+          res.statusCode == 503 ||
+          res.statusCode == 504;
+      if (!busy || attempt >= 2) {
+        throw http.ClientException('Overpass ${res.statusCode}');
       }
+      await Future<void>.delayed(Duration(seconds: 8 * (attempt + 1)));
     }
-    throw lastError ?? http.ClientException('Overpass sin respuesta');
   }
 
   /// Points of interest inside one zoom-14 tile, via the Overpass API.
@@ -171,8 +264,26 @@ class OsmClient {
     if (t['natural'] != null) return 'naturaleza';
     if (t['leisure'] == 'nature_reserve') return 'naturaleza';
     if (t['leisure'] == 'park' || t['leisure'] == 'garden') return 'parque';
-    if (t['historic'] != null) return 'monumento';
-    if (tourism == 'attraction') return 'atraccion';
+    final historic = t['historic'];
+    if (historic == 'monument' ||
+        historic == 'memorial' ||
+        historic == 'statue' ||
+        historic == 'obelisk') {
+      return 'monumento';
+    }
+    if (historic != null) return 'historico';
+    if (tourism == 'attraction') return 'monumento';
     return null;
   }
+}
+
+/// An administrative area found by [OsmClient.areasAt], before its outline
+/// is downloaded.
+class AreaRef {
+  const AreaRef(
+      {required this.id, required this.kind, required this.label, this.name});
+  final String id;
+  final AreaKind kind;
+  final String label;
+  final String? name;
 }

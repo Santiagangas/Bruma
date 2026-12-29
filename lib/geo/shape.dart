@@ -21,22 +21,33 @@ class _Ring {
     return inside;
   }
 
-  /// Area in m², using a local flat projection (fine at city scale).
-  double area() {
-    var lat0 = 0.0;
-    for (final l in lats) {
-      lat0 += l;
+  /// Whether the outline may pass through a box (never misses one).
+  bool touchesBox(double lat0, double lat1, double lon0, double lon1) {
+    final len = lats.length;
+    for (var i = 0, j = len - 1; i < len; j = i++) {
+      final yi = lats[i], yj = lats[j], xi = lons[i], xj = lons[j];
+      if (yi < lat0 && yj < lat0 || yi > lat1 && yj > lat1) continue;
+      if (xi < lon0 && xj < lon0 || xi > lon1 && xj > lon1) continue;
+      return true;
     }
-    lat0 /= lats.length;
-    const r = 6371000.0;
-    final kx = r * math.pi / 180 * math.cos(lat0 * math.pi / 180);
-    const ky = r * math.pi / 180;
+    return false;
+  }
+
+  /// Area in m² on a spherical Earth, accurate from a block to a country.
+  double area() {
+    const r = 6371008.8;
+    const d = math.pi / 180;
     var sum = 0.0;
     final len = lats.length;
     for (var i = 0, j = len - 1; i < len; j = i++) {
-      sum += (lons[j] * kx) * (lats[i] * ky) - (lons[i] * kx) * (lats[j] * ky);
+      var dl = lons[i] - lons[j];
+      if (dl > 180) dl -= 360; // edge crossing the antimeridian
+      if (dl < -180) dl += 360;
+      sum += dl *
+          d *
+          (2 + math.sin(lats[j] * d) + math.sin(lats[i] * d));
     }
-    return sum.abs() / 2;
+    return (sum * r * r / 2).abs();
   }
 }
 
@@ -62,7 +73,7 @@ class _Polygon {
   }
 }
 
-/// A city boundary read from GeoJSON (Polygon or MultiPolygon).
+/// An area boundary read from GeoJSON (Polygon or MultiPolygon).
 class GeoShape {
   GeoShape._(this._polygons, this.minLat, this.maxLat, this.minLon,
       this.maxLon);
@@ -118,6 +129,26 @@ class GeoShape {
       if (p.contains(lat, lon)) return true;
     }
     return false;
+  }
+
+  /// How many of [cells], all inside the same bucket (see [Cells]), are in
+  /// this area. When no border passes through the bucket one test is enough.
+  int countInBucket(int bucket, List<int> cells) {
+    const side = 1 << Cells.bucketShift;
+    final x = bucket ~/ Cells.bucketsPerSide * side;
+    final y = bucket % Cells.bucketsPerSide * side;
+    final lat1 = Cells.yToLat(y.toDouble());
+    final lat0 = Cells.yToLat((y + side).toDouble());
+    final lon0 = Cells.xToLon(x.toDouble());
+    final lon1 = Cells.xToLon((x + side).toDouble());
+    if (lat1 < minLat || lat0 > maxLat || lon1 < minLon || lon0 > maxLon) {
+      return 0;
+    }
+    final border = _polygons.any((p) =>
+        p.outer.touchesBox(lat0, lat1, lon0, lon1) ||
+        p.holes.any((h) => h.touchesBox(lat0, lat1, lon0, lon1)));
+    if (!border) return containsCell(cells.first) ? cells.length : 0;
+    return cells.where(containsCell).length;
   }
 
   bool containsCell(int key) {

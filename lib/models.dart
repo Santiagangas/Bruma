@@ -1,26 +1,41 @@
 import 'dart:convert';
 
-import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 
 import 'geo/cells.dart';
 import 'geo/shape.dart';
+import 'ui/icons.dart';
 
 class PoiCategory {
-  const PoiCategory(this.label, this.icon, this.color);
+  const PoiCategory(this.label, this.plural, this.icon, this.teaser, this.xp);
   final String label;
-  final IconData icon;
-  final Color color;
+  final String plural;
+
+  /// One of [BrIcons].
+  final String icon;
+
+  /// How the place is hinted at while it is still a mystery.
+  final String teaser;
+
+  /// XP for discovering it.
+  final int xp;
 }
 
 const poiCategories = <String, PoiCategory>{
-  'monumento': PoiCategory('Monumento', Icons.account_balance, Color(0xFFE0A458)),
-  'mirador': PoiCategory('Mirador', Icons.landscape, Color(0xFF6EC6CA)),
-  'museo': PoiCategory('Museo', Icons.museum, Color(0xFFB388FF)),
-  'arte': PoiCategory('Arte', Icons.palette, Color(0xFFFF8A80)),
-  'parque': PoiCategory('Parque', Icons.park, Color(0xFF81C784)),
-  'naturaleza': PoiCategory('Naturaleza', Icons.terrain, Color(0xFFA5D6A7)),
-  'atraccion': PoiCategory('Atracción', Icons.star, Color(0xFFFFD54F)),
+  'monumento': PoiCategory('Monumento', 'Monumentos', BrIcons.monument,
+      'Un monumento escondido', 100),
+  'mirador': PoiCategory(
+      'Mirador', 'Miradores', BrIcons.viewpoint, 'Un mirador te espera', 150),
+  'museo': PoiCategory(
+      'Museo', 'Museos', BrIcons.museum, 'Un museo por descubrir', 100),
+  'arte': PoiCategory(
+      'Arte', 'Arte', BrIcons.art, 'Una obra de arte oculta', 80),
+  'parque': PoiCategory(
+      'Parque', 'Parques', BrIcons.park, 'Un parque entre la niebla', 60),
+  'naturaleza': PoiCategory('Natural', 'Naturales', BrIcons.nature,
+      'Un rincón natural', 100),
+  'historico': PoiCategory('Sitio histórico', 'Históricos', BrIcons.historic,
+      'Un sitio con historia', 120),
 };
 
 class Poi {
@@ -43,7 +58,9 @@ class Poi {
   int? discovered;
 
   LatLng get point => LatLng(lat, lon);
-  PoiCategory get info => poiCategories[category] ?? poiCategories['atraccion']!;
+  // Older data used 'atraccion' for tourist attractions.
+  PoiCategory get info =>
+      poiCategories[category] ?? poiCategories['monumento']!;
 
   /// Big areas (parks, reserves) are mapped to their centre, so they get a
   /// wider discovery radius.
@@ -69,9 +86,21 @@ class Poi {
       );
 }
 
+/// Real administrative levels shown in the map's scale slider, smallest
+/// first. [urbana] is a city's urban area when OSM maps it apart from the
+/// municipality (Bogotá). [ciudad] is the municipality: the only kind that
+/// counts as a "city" for XP, badges and the "new city" moment.
+enum AreaKind { localidad, urbana, ciudad, region, pais }
+
 class City {
-  City({required this.id, required this.name, required this.geojson})
-      : shape = GeoShape.fromGeoJson(
+  City({
+    required this.id,
+    required this.name,
+    required this.geojson,
+    this.kind = AreaKind.ciudad,
+    String? label,
+  })  : label = label ?? defaultLabel(kind),
+        shape = GeoShape.fromGeoJson(
             jsonDecode(geojson) as Map<String, dynamic>)! {
     area = shape.areaM2();
   }
@@ -79,10 +108,25 @@ class City {
   final String id;
   final String name;
   final String geojson;
+  final AreaKind kind;
+
+  /// What this area is called locally: "Localidad", "Departamento"…
+  final String label;
   final GeoShape shape;
   late final double area;
 
-  /// Percentage of the city covered by [explored] cells.
+  static String defaultLabel(AreaKind k) => switch (k) {
+        AreaKind.localidad => 'Localidad',
+        AreaKind.urbana => 'Ciudad',
+        AreaKind.ciudad => 'Municipio',
+        AreaKind.region => 'Región',
+        AreaKind.pais => 'País',
+      };
+
+  static AreaKind kindFromName(String? name) => AreaKind.values
+      .firstWhere((k) => k.name == name, orElse: () => AreaKind.ciudad);
+
+  /// Percentage of the area covered by [explored] cells.
   double percent(int explored) {
     if (area <= 0) return 0;
     final p = explored * Cells.cellAreaM2(shape.centerLat) / area * 100;

@@ -10,7 +10,7 @@ class Cells {
   static const double earthCircumference = 40075016.686;
 
   /// Cells whose centre is within this distance of a GPS fix are revealed.
-  static const double revealRadius = 30;
+  static const double revealRadius = 40;
 
   /// Buckets group 64x64 cells so the fog painter can skip off-screen areas.
   static const int bucketShift = 6;

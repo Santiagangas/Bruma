@@ -2,10 +2,14 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Battery optimization stops the session on many phones when
+         another app is on screen (asked from "Mantener Bruma activa"). -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <application
         android:label="Bruma"
         android:name="${applicationName}"
@@ -32,6 +36,20 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Records exploration sessions in its own small process, so it
+             keeps going when the app is closed, cleared from the recent
+             apps list or closed by a memory cleaner. -->
+        <service
+            android:name=".ExplorationService"
+            android:exported="false"
+            android:process=":tracker"
+            android:foregroundServiceType="location"
+            android:stopWithTask="false" />
+        <!-- Starts the session again if the phone stopped it. -->
+        <receiver
+            android:name=".Watchdog"
+            android:exported="false"
+            android:process=":tracker" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

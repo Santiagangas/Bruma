@@ -47,3 +47,10 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Location for the native exploration service (same version as the
+    // geolocator plugin uses).
+    implementation("com.google.android.gms:play-services-location:21.2.0")
+    implementation("androidx.core:core-ktx:1.13.1")
+}
